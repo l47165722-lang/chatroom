@@ -1,4 +1,4 @@
-// 3D 샌드박스 월드: 복셀 바닥 타일 + 테마별 맵(화이트 · 숲 · 도시 · 바다) + 사용자 블록
+// 챗룸 3D 월드: 복셀 바닥 타일 + 테마별 맵(화이트 · 숲 · 도시 · 바다) + 사용자 블록
 // - 모든 테마는 외부 .glb 없이도 바로 예쁘게 보이는 내장 폴백 소품/지형/조명을 가지고 있어요.
 // - public/models/maps/ 에 .glb 를 넣으면(assets.js 의 MAP_KITS) 같은 위치의 폴백 소품이 .glb 로 교체돼요.
 // - 테마 전환/월드 종료 시 geometry · material · texture 를 모두 dispose 합니다.
@@ -10,6 +10,10 @@ export const MAP_N = 28; // 28 x 28 타일
 export const HALF = MAP_N / 2;
 export const MAX_LEVEL = 4; // 블록을 쌓을 수 있는 층 수
 export const MAX_BLOCKS = 600;
+// 캐릭터 물리: 발 높이 기준. STEP 이하의 턱은 그냥 걸어 올라가고, 그보다 높은 면은 벽처럼 막아요.
+export const STEP = 0.3;
+export const BODY_H = 1.3; // 머리가 닿는 높이 (이보다 높이 떠 있는 블록 아래로는 지나갈 수 있어요)
+export const MAX_Y = 12; // DB 규칙의 pos.y 상한과 같아요
 export const THEMES = [
   { id: 'white', label: '화이트', colors: ['#ffffff', '#dfe5ee'] },
   { id: 'forest', label: '숲', colors: ['#9ad67f', '#2f8f4e'] },
@@ -140,10 +144,14 @@ function windowMaterial(K, cols, rows, wall, seed) {
 }
 
 // ================================================================ 월드
-export function createWorld(container, initialTheme = 'white', { onLoading } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = true;
+// 그래픽 옵션(gfx): { shadows, dpr: '1' | '1.5' | 'auto', aa, effects, shadowSize } — settings.js 의 resolveGfx() 결과
+const dprFor = (gfx) => (gfx?.dpr === '1' ? 1 : gfx?.dpr === '1.5' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(window.devicePixelRatio || 1, 2));
+
+export function createWorld(container, initialTheme = 'white', { onLoading, gfx = null } = {}) {
+  // 안티앨리어싱은 WebGL 컨텍스트를 만들 때만 정할 수 있어요 (바꾸면 다음 입장부터 적용)
+  const renderer = new THREE.WebGLRenderer({ antialias: gfx ? !!gfx.aa : true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(dprFor(gfx));
+  renderer.shadowMap.enabled = gfx ? !!gfx.shadows : true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NeutralToneMapping;
@@ -158,8 +166,8 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff8ef, 1.9);
   sun.position.set(12, 22, 9);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.castShadow = renderer.shadowMap.enabled;
+  sun.shadow.mapSize.set(gfx?.shadowSize || 2048, gfx?.shadowSize || 2048);
   const sc = sun.shadow.camera;
   sc.left = -HALF - 2; sc.right = HALF + 2; sc.top = HALF + 2; sc.bottom = -HALF - 2;
   sc.near = 1; sc.far = 70;
@@ -199,7 +207,8 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
   const props = new THREE.Group(); // 클릭/충돌 대상 소품
   const decor = new THREE.Group(); // 장식(클릭이 통과함): 먼 풍경, 물, 꽃, 횡단보도 …
   scene.add(props, decor);
-  const obstacles = []; // {minX,maxX,minZ,maxZ}
+  const obstacles = []; // {minX,maxX,minZ,maxZ,minY,maxY} — maxY 는 소품의 실제 윗면 높이(바운딩 박스)
+  const seats = []; // 앉기/눕기 자리 {x, z, rot, y, mode: 'sit' | 'lie'}
 
   // ---------- 테마 상태 ----------
   let theme = null;
@@ -266,15 +275,24 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
   }
 
   // ---------- 슬롯: 같은 위치에 폴백 소품(즉시) → .glb(로딩 후) ----------
+  // 기본 소품이든 교체된 .glb 든 바운딩 박스로 실제 높이(minY~maxY)를 재요. noStand 소품(연못 등)은 올라설 수 없는 벽이에요.
   function obstacleFor(s) {
+    s.group.updateMatrixWorld(true);
+    const bb = new THREE.Box3().setFromObject(s.group);
+    const empty = bb.isEmpty();
+    const minY = empty ? 0 : Math.max(0, bb.min.y);
+    const maxY = s.noStand ? 99 : empty ? 1 : Math.max(minY + 0.05, bb.max.y);
     if (s.col) {
       const hw = s.col[0] / 2, hd = s.col[1] / 2, c = Math.abs(Math.cos(s.rot || 0)), sn = Math.abs(Math.sin(s.rot || 0));
       const ex = c * hw + sn * hd, ez = sn * hw + c * hd;
-      return { minX: s.x - ex, maxX: s.x + ex, minZ: s.z - ez, maxZ: s.z + ez };
+      return { minX: s.x - ex, maxX: s.x + ex, minZ: s.z - ez, maxZ: s.z + ez, minY, maxY };
     }
-    s.group.updateMatrixWorld(true);
-    const bb = new THREE.Box3().setFromObject(s.group);
-    return { minX: bb.min.x, maxX: bb.max.x, minZ: bb.min.z, maxZ: bb.max.z };
+    return { minX: bb.min.x, maxX: bb.max.x, minZ: bb.min.z, maxZ: bb.max.z, minY, maxY };
+  }
+  // 슬롯 기준 로컬 위치(앞쪽 +z)를 월드 좌표로 바꿔 앉을 자리를 등록해요
+  function addSeat(s, { y, z = 0, mode = 'sit' }) {
+    const c = Math.cos(s.rot || 0), sn = Math.sin(s.rot || 0);
+    seats.push({ x: s.x + sn * z, z: s.z + c * z, rot: s.rot || 0, y, mode });
   }
   function refreshObstacle(s) {
     if (!s.solid) return;
@@ -330,6 +348,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
     kitUrls = [];
     slots = [];
     obstacles.length = 0;
+    seats.length = 0;
     themeTick = null;
   }
 
@@ -437,7 +456,10 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
   function buildWhite() {
     const P = (kind, x, z, rot = 0, o = {}) => addSlot({ kind, x, z, rot, ...o }, whiteBuilders);
     P('fountain', 0, -6); P('arch', 0, 10.5); P('arch', 10.5, 0, Math.PI / 2); P('arch', -10.5, 0, Math.PI / 2);
-    P('bench', -4, -6, Math.PI / 2); P('bench', 4, -6, -Math.PI / 2); P('bench', -6, 4); P('bench', 6, 4);
+    for (const [x, z, rot] of [[-4, -6, Math.PI / 2], [4, -6, -Math.PI / 2], [-6, 4, 0], [6, 4, 0]]) {
+      const b = P('bench', x, z, rot);
+      addSeat(b, { y: 0.5, z: 0.05 });
+    }
     for (const [x, z] of [[-11, -11], [11, -11], [-11, 11], [11, 11]]) P('tree', x, z, 0, { s: 1.1, col: [0.8, 0.8] });
     for (const [x, z] of [[-6, -11], [6, -11], [-11, -5], [11, -5]]) P('lamp', x, z);
     P('cubes', -8, 8, 0, { v: 3 }); P('cubes', 8, 8, 0, { v: 9 });
@@ -531,8 +553,8 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
     farGround(ENV.forest.ground);
     const r = rng(42), pts = [{ x: 8.5, z: -8.5 }, { x: 0, z: -5 }, { x: -5, z: 1 }, { x: 5, z: 1 }];
     const P = (kind, x, z, rot = 0, o = {}) => addSlot({ kind, x, z, rot, ...o }, forestBuilders);
-    P('pond', 8.5, -8.5, 0, { col: [4.2, 4.2] });
-    P('logbench', 0, -5, 0, { col: [2.3, 0.7] }); P('logbench', -5, 1, Math.PI / 2, { col: [2.3, 0.7] }); P('logbench', 5, 1, -Math.PI / 2, { col: [2.3, 0.7] });
+    P('pond', 8.5, -8.5, 0, { col: [4.2, 4.2], noStand: true });
+    for (const [x, z, rot] of [[0, -5, 0], [-5, 1, Math.PI / 2], [5, 1, -Math.PI / 2]]) addSeat(P('logbench', x, z, rot, { col: [2.3, 0.7] }), { y: 0.76, z: 0.05 });
     const onPath = (x, z) => Math.abs(x - 2.2 * Math.sin(z * 0.28)) < 1.9;
     for (const p of placeFree(r, pts, 22, { minR: 6, gap: 2.7, reject: onPath })) {
       const pine = r() > 0.42;
@@ -631,8 +653,9 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
     slots.filter((s) => s.kind === 'building').forEach((s) => { s.h = s.hh; });
 
     P('fountain', 0, -2, 0, { col: [3.9, 3.9] });
-    P('bench', 3.9, -2, -Math.PI / 2, { col: [1.9, 0.6] }); P('bench', -3.9, -2, Math.PI / 2, { col: [1.9, 0.6] }); P('bench', 0, -5.5, 0, { col: [1.9, 0.6] });
-    P('bench', -4.6, 4.8, Math.PI, { col: [1.9, 0.6] }); P('bench', 4.6, 4.8, Math.PI, { col: [1.9, 0.6] });
+    for (const [x, z, rot] of [[3.9, -2, -Math.PI / 2], [-3.9, -2, Math.PI / 2], [0, -5.5, 0], [-4.6, 4.8, Math.PI], [4.6, 4.8, Math.PI]]) {
+      addSeat(P('bench', x, z, rot, { col: [1.9, 0.6] }), { y: 0.49, z: 0.05 });
+    }
     for (const [x, z] of [[-5.2, -5.2], [5.2, -5.2]]) P('tree', x, z, 0, { col: [1.2, 1.2] });
     for (const [x, z] of [[-7.4, -7.4], [7.4, -7.4], [-7.4, 7.4], [7.4, 7.4], [0, -7.4], [0, 7.4], [-7.4, 0], [7.4, 0]]) P('lamp', x, z, 0, { col: [0.4, 0.4] });
     P('car', 9.5, -4.5, Math.PI / 2, { v: 0 }); P('car', -9.5, 5, -Math.PI / 2, { v: 1 }); P('car', 3.5, 9.5, 0, { v: 2 });
@@ -722,8 +745,8 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
     }
     [[-5, -3, 0], [5, -2.4, 1], [-2.2, 5.6, 2], [6.5, 6.2, 3]].forEach(([x, z, v]) => {
       P('parasol', x, z, 0, { v, col: [0.3, 0.3] });
-      P('lounger', x - 1.2, z + 0.5, 0.3 - v * 0.1, { v, col: [0.8, 1.2] });
-      P('lounger', x + 1.2, z + 0.4, -0.2 + v * 0.1, { v: v + 1, col: [0.8, 1.2] });
+      addSeat(P('lounger', x - 1.2, z + 0.5, 0.3 - v * 0.1, { v, col: [0.8, 1.2] }), { y: 0.4, z: 0.62, mode: 'lie' });
+      addSeat(P('lounger', x + 1.2, z + 0.4, -0.2 + v * 0.1, { v: v + 1, col: [0.8, 1.2] }), { y: 0.4, z: 0.62, mode: 'lie' });
     });
     [[-13, -12.6, 1.3, 1], [13, 12.7, 1.5, 2], [-12.8, 12.4, 1.1, 3], [12.9, -12.8, 1.2, 4]].forEach(([x, z, s, v]) => P('rock', x, z, 0, { s, v, col: [1.6 * s, 1.4 * s] }));
     [[-3, -7.5, 0.4, 0], [3.5, -5.5, -0.3, 1], [-7.5, 0.5, 1.2, 2]].forEach(([x, z, rot, v]) => P('towel', x, z, rot, { v, solid: false, deco: true }));
@@ -847,48 +870,98 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
   marker.visible = false;
   scene.add(marker);
 
-  // ---------- 충돌 ----------
-  function blocked(x, z, r) {
-    if (Math.abs(x) > HALF - r || Math.abs(z) > HALF - r) return true;
+  // ---------- 충돌 (Y축 포함) ----------
+  // 발 높이(feetY) 기준으로 몸통(feetY ~ feetY+BODY_H)과 겹치는 고체만 벽으로 취급해요.
+  // 윗면이 feetY+STEP 이하인 고체는 '밟을 수 있는 바닥'이 되고, 머리 위에 떠 있는 블록 밑으로는 지나갈 수 있어요.
+  // cb(minY, maxY) 가 true 를 돌려주면 순회를 멈춰요.
+  function eachSolid(x, z, r, cb) {
     if (!customGroup) { // 내 맵은 소품 충돌이 없어요(바닥은 평평하게 걸어요)
       for (const o of obstacles) {
-        if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ) return true;
+        if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ && cb(o.minY, o.maxY)) return true;
       }
     }
     const ix = worldToCell(x), iz = worldToCell(z);
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
       const cx = ix + dx, cz = iz + dz;
-      if (!blocks.has(`${cx}_0_${cz}`)) continue;
       const wx = cellToWorld(cx), wz = cellToWorld(cz);
-      if (x + r > wx - 0.5 && x - r < wx + 0.5 && z + r > wz - 0.5 && z - r < wz + 0.5) return true;
+      if (!(x + r > wx - 0.5 && x - r < wx + 0.5 && z + r > wz - 0.5 && z - r < wz + 0.5)) continue;
+      for (let y = 0; y < MAX_LEVEL; y++) if (blocks.has(`${cx}_${y}_${cz}`) && cb(y, y + 1)) return true;
     }
     return false;
   }
+  function blocked(x, z, r, feetY = 0) {
+    if (Math.abs(x) > HALF - r || Math.abs(z) > HALF - r) return true;
+    return eachSolid(x, z, r, (lo, hi) => lo < feetY + BODY_H - 0.02 && hi > feetY + STEP);
+  }
+  // 발밑에서 가장 높은 '밟을 수 있는' 면 (바닥 0, 블록 기둥 윗면, 소품 윗면)
+  function getGroundY(x, z, r = 0.28, feetY = 0) {
+    let g = 0;
+    const lim = feetY + STEP + 1e-4;
+    eachSolid(x, z, r * 0.75, (lo, hi) => { if (hi <= lim && hi > g) g = hi; return false; });
+    return g;
+  }
+  // 몸이 고체 안에 끼었을 때(내 위치에 블록이 생기는 등) 올라설 수 있는 높이. 너무 높으면 null
+  function liftOut(x, z, r, feetY, maxLift = 1.6) {
+    let top = feetY;
+    eachSolid(x, z, r, (lo, hi) => { if (lo < feetY + BODY_H - 0.02 && hi > feetY + STEP && hi > top) top = hi; return false; });
+    if (top === feetY || top - feetY > maxLift) return null;
+    return blocked(x, z, r, top) ? null : top;
+  }
   // 축별로 미끄러지며 이동
-  function moveWithCollision(pos, dx, dz, r = 0.28) {
-    if (!blocked(pos.x + dx, pos.z, r)) pos.x += dx;
-    if (!blocked(pos.x, pos.z + dz, r)) pos.z += dz;
+  function moveWithCollision(pos, dx, dz, r = 0.28, feetY = 0) {
+    if (!blocked(pos.x + dx, pos.z, r, feetY)) pos.x += dx;
+    if (!blocked(pos.x, pos.z + dz, r, feetY)) pos.z += dz;
     return pos;
   }
   function findSpawn() {
     for (let i = 0; i < 80; i++) {
       const a = Math.random() * Math.PI * 2, d = 1 + Math.random() * (2 + i * 0.1);
       const x = Math.cos(a) * d, z = Math.sin(a) * d;
-      if (!blocked(x, z, 0.35)) return { x, z };
+      if (!blocked(x, z, 0.35, 0)) return { x, z, y: 0 };
     }
-    return { x: 0, z: 0 };
+    return { x: 0, z: 0, y: 0 };
   }
-  // 지금 위치가 막혀 있으면(테마 전환 등) 가까운 빈 자리로
-  function freeSpot(x, z) {
-    if (!blocked(x, z, 0.3)) return { x, z };
+  // 지금 위치가 막혀 있으면(테마 전환 등) 가까운 빈 자리로. 반환값의 y 는 그 자리의 바닥 높이
+  function freeSpot(x, z, feetY = 0) {
+    if (!blocked(x, z, 0.3, feetY)) return { x, z, y: feetY };
+    const up = liftOut(x, z, 0.3, feetY);
+    if (up !== null) return { x, z, y: up };
     for (let d = 0.6; d < 14; d += 0.6) {
       for (let k = 0; k < 16; k++) {
         const a = (k / 16) * Math.PI * 2;
         const nx = x + Math.cos(a) * d, nz = z + Math.sin(a) * d;
-        if (!blocked(nx, nz, 0.35)) return { x: nx, z: nz };
+        if (!blocked(nx, nz, 0.35, 0)) return { x: nx, z: nz, y: getGroundY(nx, nz, 0.35, 0) };
       }
     }
     return findSpawn();
+  }
+  // (x,z) 근처에서 가장 가까운 앉을 자리 (maxD 이내)
+  function nearestSeat(x, z, maxD = 1.3) {
+    if (customGroup) return null;
+    let best = null, bd = maxD;
+    for (const s of seats) {
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+
+  // ---------- 그래픽 옵션 (실행 중 변경) ----------
+  function applyGfx(g) {
+    if (!g) return;
+    const shadows = !!g.shadows;
+    if (renderer.shadowMap.enabled !== shadows || sun.castShadow !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      sun.castShadow = shadows;
+      scene.traverse((o) => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { m.needsUpdate = true; }); });
+    }
+    const size = g.shadowSize || 2048;
+    if (sun.shadow.mapSize.x !== size) {
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map?.dispose(); sun.shadow.map = null;
+    }
+    const pr = dprFor(g);
+    if (renderer.getPixelRatio() !== pr) { renderer.setPixelRatio(pr); resize(); }
   }
 
   // ---------- 레이캐스트 ----------
@@ -958,6 +1031,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading } = {
     setCustomMap, get customMap() { return !!customGroup; },
     setBlock, clearBlocks, blocks, columnHeight,
     ghost, marker,
-    moveWithCollision, blocked, findSpawn, freeSpot,
+    moveWithCollision, blocked, getGroundY, liftOut, findSpawn, freeSpot,
+    seats, nearestSeat, applyGfx,
   };
 }

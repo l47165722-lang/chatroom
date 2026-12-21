@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f3f1ed">
-<title>화이트 샌드박스 · 3D 아바타 채팅</title>
+<title>챗룸 · 3D 아바타 채팅</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2314130f'/%3E%3Crect x='14' y='33' width='16' height='16' fill='%23f3f1ed'/%3E%3Crect x='34' y='33' width='16' height='16' fill='%23a29d92'/%3E%3Crect x='24' y='13' width='16' height='16' fill='%23f3f1ed'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="css/style.css">
@@ -51,6 +51,18 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8-7.5 9.5-4.4-1.5-7.5-4.9-7.5-9.5V6L12 3z"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="12.5" height="12" rx="2.5"/><path d="M15.5 10.5L21 7.5v9l-5.5-3"/></symbol>
+    <symbol id="i-video-off" viewBox="0 0 24 24"><path d="M15.5 13.5L21 16.5v-9l-5.5 3M10 6h3a2.5 2.5 0 0 1 2.5 2.5V12M15.5 16.5V18H5.5A2.5 2.5 0 0 1 3 15.5v-7A2.5 2.5 0 0 1 5 6"/><path d="M3 3l18 18"/></symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8 20h8M12 16.5V20M12 13V7.5M9.5 10L12 7.5 14.5 10"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V3z"/><path d="M8 3v5h7V3M8 21v-6h8v6"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.8M6.6 6.6C3.9 8.3 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+    <symbol id="i-pose" viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><path d="M5 9l7 1.5L19 9M12 10.5V15l-3 6M12 15l3 6"/></symbol>
+    <symbol id="i-seat" viewBox="0 0 24 24"><path d="M6 4v9h11v7M6 13v7M6 9h9"/></symbol>
   </defs>
 </svg>
 
@@ -59,7 +71,7 @@
   <div class="hero-bg" id="heroBg"></div>
   <div class="login-veil"></div>
   <div class="login-copy">
-    <div class="eyebrow"><span class="mark"><svg class="i"><use href="#i-cube"/></svg></span>White Sandbox</div>
+    <div class="eyebrow"><span class="mark"><svg class="i"><use href="#i-cube"/></svg></span>챗룸</div>
     <h1>하얀 방에서<br>만나요.</h1>
     <p class="lede">3D 공간에 모여 말하고, 블록을 쌓고,<br>내 캐릭터로 시간을 보내는 작은 채팅방.</p>
     <button class="btn primary big" id="googleBtn" type="button">
@@ -78,7 +90,7 @@
 <!-- ============ 로비 ============ -->
 <section id="lobbyScreen" class="screen" hidden>
   <header class="lobby-top">
-    <div class="brand"><span class="brand-mark"><svg class="i"><use href="#i-cube"/></svg></span>White Sandbox</div>
+    <div class="brand"><span class="brand-mark"><svg class="i"><use href="#i-cube"/></svg></span>챗룸</div>
     <div class="sp"></div>
     <button class="btn ghost small" id="lobbyFiles" type="button"><svg class="i sm"><use href="#i-folder"/></svg>내 3D 파일</button>
     <button class="me-chip" id="meChip" type="button" title="프로필 수정"><span id="meAvatar"></span><span id="meName">-</span></button>
@@ -109,16 +121,31 @@
   <div class="map-loading panel" id="mapLoading" hidden><span class="spinner sm"></span><span>맵 불러오는 중</span></div>
 
   <header class="hud top-bar panel">
-    <button class="ibtn" id="sideToggle" type="button" title="참여자 · 채팅" aria-label="참여자 · 채팅"><svg class="i"><use href="#i-users"/></svg><span class="badge" id="chatBadge" hidden></span></button>
+    <div class="pop-anchor">
+      <button class="ibtn" id="sideToggle" type="button" title="참여자" aria-label="참여자 목록" aria-haspopup="true" aria-expanded="false"><svg class="i"><use href="#i-users"/></svg><span class="badge count" id="peopleCount">0</span></button>
+      <div class="popover left people-pop panel" id="peoplePop" hidden>
+        <div class="pop-title">참여자 <span class="muted" id="peopleCount2"></span></div>
+        <div class="room-note" id="roomNote" hidden></div>
+        <div class="status-row">
+          <span class="f-label">내 상태</span>
+          <div class="chips small" id="statusChips"></div>
+          <form class="status-form" id="statusForm" autocomplete="off">
+            <input id="statusInput" maxlength="16" placeholder="직접 입력 (16자)" aria-label="상태 직접 입력">
+            <button class="btn small" type="submit">설정</button>
+          </form>
+        </div>
+        <ul class="people" id="peopleList"></ul>
+      </div>
+    </div>
     <div class="room-info">
       <div class="room-title"><svg class="i sm lock" id="rLock" hidden><use href="#i-lock"/></svg><span id="rTitle">방</span></div>
       <div class="room-sub"><span class="code-pill" id="rCode">#0000</span><span class="cnt"><svg class="i sm"><use href="#i-users"/></svg><span id="rCount">0/0</span></span><span class="host-chip"><svg class="i sm crown"><use href="#i-crown"/></svg><span id="rHost"></span></span></div>
     </div>
     <div class="sp"></div>
     <div class="pop-anchor">
-      <button class="ibtn" id="camBtn" type="button" title="카메라 설정" aria-haspopup="true" aria-expanded="false"><svg class="i"><use href="#i-camera"/></svg></button>
+      <button class="ibtn" id="camBtn" type="button" title="시점(카메라) 감도" aria-haspopup="true" aria-expanded="false"><svg class="i"><use href="#i-camera"/></svg></button>
       <div class="popover panel" id="camPop" hidden>
-        <div class="pop-title">카메라</div>
+        <div class="pop-title">시점 감도</div>
         <div class="slider">
           <div class="slider-head"><span>회전 감도</span><b id="camRotVal">1.0x</b></div>
           <input type="range" id="camRot" min="0.2" max="2.5" step="0.1" value="1">
@@ -134,6 +161,7 @@
         </div>
       </div>
     </div>
+    <button class="ibtn" id="prefsBtn" type="button" title="오디오 · 비디오 · 트래킹 · 그래픽 설정"><svg class="i"><use href="#i-sliders"/></svg></button>
     <button class="ibtn" id="roomFiles" type="button" title="내 3D 파일 (아바타 · 맵)"><svg class="i"><use href="#i-folder"/></svg></button>
     <button class="ibtn role-btn" id="settingsBtn" type="button" title="방 설정" hidden><svg class="i"><use href="#i-crown"/></svg></button>
     <button class="ibtn danger-ghost" id="leaveBtn" type="button" title="나가기"><svg class="i"><use href="#i-logout"/></svg></button>
@@ -146,7 +174,30 @@
       <button type="button" data-mode="erase">지우기</button>
     </div>
     <div class="swatches" id="blockColors"></div>
+    <div class="build-tools">
+      <button class="ibtn flat" id="undoBtn" type="button" title="실행 취소 (Ctrl+Z)" aria-label="실행 취소"><svg class="i"><use href="#i-undo"/></svg></button>
+      <button class="ibtn flat" id="blockFileBtn" type="button" title="블록 저장 · 불러오기" aria-label="블록 저장 · 불러오기"><svg class="i"><use href="#i-save"/></svg></button>
+    </div>
   </div>
+
+  <div class="hud share-chip panel" id="shareChip" hidden>
+    <svg class="i sm"><use href="#i-screen"/></svg><span id="shareChipText">화면 공유 중</span>
+    <button class="btn small" id="shareView" type="button"><svg class="i sm"><use href="#i-expand"/></svg>크게 보기</button>
+    <button class="btn small ghost" id="shareToggle3d" type="button">스크린 숨기기</button>
+    <button class="btn small danger-ghost" id="shareStop" type="button" hidden>공유 중지</button>
+  </div>
+
+  <div class="hud emote-bar panel" id="emoteBar" hidden>
+    <div class="emote-row" id="emoteRow"></div>
+    <div class="emote-row react" id="reactRow"></div>
+  </div>
+
+  <button class="hud sit-hint panel" id="sitHint" type="button" hidden><kbd>E</kbd><span id="sitHintText">앉기</span></button>
+
+  <section class="chat-box" id="chatBox" aria-label="채팅 내역">
+    <div class="chat-scroll" id="chatScroll"><div class="chat-log" id="chatLog" role="log" aria-live="polite"></div></div>
+    <button class="chat-new" id="chatNew" type="button" hidden>새 메시지 ↓</button>
+  </section>
 
   <div class="dpad" id="dpad">
     <button type="button" data-dir="up" class="up"><svg class="i"><use href="#i-up"/></svg></button>
@@ -158,34 +209,29 @@
   <div class="fab-col">
     <button class="fab panel" id="fpBtn" type="button" title="1인칭 시점 (V)" aria-pressed="false"><svg class="i"><use href="#i-eye"/></svg></button>
     <button class="fab panel" id="buildBtn" type="button" title="블록 모드 (B)"><svg class="i"><use href="#i-cube"/></svg></button>
+    <button class="fab panel" id="emoteBtn" type="button" title="이모트 · 리액션 (1~6)" aria-pressed="false"><svg class="i"><use href="#i-smile"/></svg></button>
+    <button class="fab panel" id="trackBtn" type="button" title="모션 트래킹 (카메라 필요)" aria-pressed="false"><svg class="i"><use href="#i-pose"/></svg></button>
     <button class="fab panel" id="jumpBtn" type="button" title="점프 (Space)"><svg class="i"><use href="#i-up"/></svg></button>
   </div>
 
   <form class="hud dock panel" id="chatForm" autocomplete="off">
     <button class="ctl" id="micBtn" type="button" title="마이크"><svg class="i"><use href="#i-mic-off"/></svg></button>
+    <button class="ctl" id="videoBtn" type="button" title="카메라 켜기"><svg class="i"><use href="#i-video-off"/></svg></button>
+    <button class="ctl" id="screenBtn" type="button" title="화면 공유"><svg class="i"><use href="#i-screen"/></svg></button>
     <button class="ctl" id="spkBtn" type="button" title="스피커"><svg class="i"><use href="#i-vol"/></svg></button>
     <span class="dock-sep"></span>
     <input id="chatInput" maxlength="200" placeholder="Enter 를 눌러 채팅" enterkeyhint="send">
     <button class="send" type="submit" title="전송"><svg class="i"><use href="#i-send"/></svg></button>
   </form>
 
-  <aside class="side panel" id="side">
-    <div class="side-head">
-      <div class="tabs">
-        <button type="button" data-tab="people" class="on">참여자 <span id="peopleCount">0</span></button>
-        <button type="button" data-tab="chat">채팅</button>
-      </div>
-      <button class="ibtn flat close-side" id="sideClose" type="button" title="닫기"><svg class="i"><use href="#i-x"/></svg></button>
-    </div>
-    <div class="tab-body" id="peopleTab">
-      <div class="room-note" id="roomNote" hidden></div>
-      <ul class="people" id="peopleList"></ul>
-    </div>
-    <div class="tab-body" id="chatTab" hidden><div class="chat-log" id="chatLog"></div></div>
-  </aside>
-
   <div class="pop panel" id="avatarMenu" hidden></div>
-  <div class="help-hint panel" id="helpHint">WASD 이동 · 드래그 회전 · 휠 줌 · Space 점프 · V 1인칭 · Enter 채팅</div>
+  <div class="help-hint panel" id="helpHint">WASD 이동 · 드래그 회전 · 휠 줌 · Space 점프 · V 1인칭 · Enter 채팅 · 1~6 이모트 · E 앉기</div>
+
+  <div class="screen-view" id="screenView" hidden>
+    <div class="sv-bar"><svg class="i sm"><use href="#i-screen"/></svg><span id="screenViewTitle">화면 공유</span><div class="sp"></div><button class="ibtn flat light" id="screenViewClose" type="button" title="닫기 (Esc)"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <video id="screenViewVideo" playsinline muted autoplay></video>
+  </div>
+  <div class="media-sink" id="mediaSink" aria-hidden="true"></div>
 </section>
 
 <!-- ============ 프로필 모달 ============ -->
@@ -317,6 +363,7 @@
       <label class="toggle-row" data-perm="host"><span>비공개<small>방 목록에서 숨기고 방 번호로만 입장해요</small></span><em class="perm">방장</em><input type="checkbox" id="sPrivate" class="switch"></label>
       <label class="toggle-row" data-perm="mod"><span>채팅 잠금<small>방장과 모더레이터만 채팅할 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sChatLock" class="switch"></label>
       <label class="toggle-row" data-perm="mod"><span>블록 편집 잠금<small>방장과 모더레이터만 블록을 쌓고 지울 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sBuildLock" class="switch"></label>
+      <label class="toggle-row" data-perm="mod"><span>화면 공유 잠금<small>방장과 모더레이터만 화면을 공유할 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sShareLock" class="switch"></label>
       <div class="field" data-perm="host">
         <label class="f">최대 인원 <b id="sMaxLabel">8</b>명 <em class="perm">방장</em></label>
         <input type="range" id="sMax" min="2" max="16" value="8">
@@ -340,6 +387,113 @@
       </div>
     </section>
   </div>
+</div>
+
+<!-- ============ 개인 설정 (오디오 · 비디오 · 트래킹 · 그래픽 · 프리셋) ============ -->
+<div class="modal" id="prefsModal" hidden>
+  <div class="sheet modal-card wide settings">
+    <div class="sheet-head"><h2>설정</h2><div class="sp"></div><button class="ibtn flat" type="button" data-close title="닫기"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <nav class="tabbar" id="prefTabs">
+      <button type="button" data-pane="av" class="on">오디오 · 비디오</button>
+      <button type="button" data-pane="track">모션 트래킹</button>
+      <button type="button" data-pane="gfx">그래픽</button>
+      <button type="button" data-pane="presets">프리셋</button>
+    </nav>
+
+    <section class="pane" data-pane="av">
+      <div class="field"><label class="f" for="pMic">마이크</label><select id="pMic" class="select"></select></div>
+      <div class="field"><label class="f">입력 감도 · 노이즈 게이트 <b id="pGateVal" class="mono"></b></label>
+        <div class="meter" aria-hidden="true"><i id="pMeter"></i><b id="pGateMark"></b></div>
+        <input type="range" id="pGate" min="0.005" max="0.15" step="0.005" value="0.035">
+        <label class="toggle-row"><span>노이즈 게이트<small>임계값보다 작은 소리(키보드 · 숨소리)는 보내지 않아요</small></span><input type="checkbox" id="pGateOn" class="switch"></label>
+        <button class="btn small" type="button" id="pMicTest">마이크 테스트</button>
+      </div>
+      <div class="field"><label class="f" for="pCam">카메라</label><select id="pCam" class="select"></select>
+        <div class="cam-preview"><video id="pCamPreview" playsinline muted autoplay></video><span class="muted tiny" id="pCamState">미리보기 꺼짐</span></div>
+        <button class="btn small" type="button" id="pCamTest">카메라 미리보기</button>
+      </div>
+      <div class="field" id="pSpkField"><label class="f" for="pSpk">스피커</label><select id="pSpk" class="select"></select></div>
+      <label class="toggle-row"><span>공간 오디오<small>가까운 사람 소리는 크게, 멀면 작게 · 좌우 방향까지</small></span><input type="checkbox" id="pSpatial" class="switch"></label>
+      <label class="toggle-row"><span>내 얼굴 화면 좌우 반전 (거울 모드)</span><input type="checkbox" id="pMirror" class="switch"></label>
+      <label class="toggle-row"><span>다른 사람 얼굴 화면 보기<small>끄면 얼굴 화면을 그리지 않고 아바타만 보여요 (GPU · 배터리 절약)</small></span><input type="checkbox" id="pFaces" class="switch"></label>
+      <label class="toggle-row"><span>IP 보호 (TURN 서버 경유)<small>TURN 서버가 설정된 경우에만 동작해요 · 다음 입장부터 적용</small></span><input type="checkbox" id="pRelay" class="switch"></label>
+    </section>
+
+    <section class="pane" data-pane="track" hidden>
+      <p class="hint">카메라로 얼굴 · 상체 · 손을 읽어 내 아바타를 움직여요. 영상은 내 기기 안에서만 분석되고, 다른 사람에게는 관절 값만 전송돼요. (오른쪽 버튼 또는 아래 스위치로 켜요)</p>
+      <label class="toggle-row"><span>모션 트래킹 사용</span><input type="checkbox" id="tOn" class="switch"></label>
+      <label class="toggle-row"><span>얼굴 (고개 · 눈 깜빡임 · 입)</span><input type="checkbox" id="tFace" class="switch"></label>
+      <label class="toggle-row"><span>상체 · 팔</span><input type="checkbox" id="tBody" class="switch"></label>
+      <label class="toggle-row"><span>손가락<small>무거워요 · 고사양 기기 권장</small></span><input type="checkbox" id="tHands" class="switch"></label>
+      <div class="field"><label class="f">추론 속도</label>
+        <div class="seg" id="tFps"><button type="button" data-v="12">12fps</button><button type="button" data-v="15">15fps</button><button type="button" data-v="20">20fps</button></div>
+      </div>
+      <p class="hint" id="tState">꺼짐</p>
+    </section>
+
+    <section class="pane" data-pane="gfx" hidden>
+      <div class="field"><label class="f">품질 프리셋</label>
+        <div class="seg" id="gPreset"><button type="button" data-v="high">높음</button><button type="button" data-v="medium">보통</button><button type="button" data-v="low">낮음</button></div>
+      </div>
+      <label class="toggle-row"><span>그림자</span><input type="checkbox" id="gShadows" class="switch"></label>
+      <div class="field"><label class="f">해상도 배율</label>
+        <div class="seg" id="gDpr"><button type="button" data-v="1">1.0</button><button type="button" data-v="1.5">1.5</button><button type="button" data-v="auto">자동</button></div>
+      </div>
+      <label class="toggle-row"><span>안티앨리어싱<small>다음 입장부터 적용</small></span><input type="checkbox" id="gAA" class="switch"></label>
+      <label class="toggle-row"><span>이펙트 (리액션 파티클 · 얼굴 화면 갱신 빈도)</span><input type="checkbox" id="gFx" class="switch"></label>
+    </section>
+
+    <section class="pane" data-pane="presets" hidden>
+      <p class="hint">외형(캐릭터 · 컬러 · 귀 · 장식) · 상태 배지 · 시점 감도 · 트래킹 · 공간 오디오 · 그래픽 설정을 최대 5개까지 저장해 두고 바꿔 쓸 수 있어요.</p>
+      <form class="inline-form" id="presetForm" autocomplete="off">
+        <input id="presetName" maxlength="20" placeholder="프리셋 이름 (예: 회의용)">
+        <button class="btn small primary" type="submit">현재 설정 저장</button>
+      </form>
+      <ul class="manage-list" id="presetList"></ul>
+    </section>
+  </div>
+</div>
+
+<!-- ============ 블록 저장 · 불러오기 ============ -->
+<div class="modal" id="blockModal" hidden>
+  <div class="sheet modal-card narrow">
+    <div class="sheet-head"><h2>블록 저장 · 불러오기</h2><div class="sp"></div><button class="ibtn flat" type="button" data-close title="닫기"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="field">
+      <label class="f">파일</label>
+      <div class="pop-actions">
+        <button class="btn small" type="button" id="blockExport"><svg class="i sm"><use href="#i-save"/></svg>JSON 내보내기</button>
+        <label class="btn small" id="blockImportLabel" for="blockImport"><svg class="i sm"><use href="#i-upload"/></svg>JSON 불러오기</label>
+        <input type="file" id="blockImport" accept=".json,application/json" hidden>
+      </div>
+      <p class="hint" id="blockImportHint">불러오면 지금 방의 블록이 파일 내용으로 바뀌어요 (방장 · 모더레이터).</p>
+    </div>
+    <div class="field">
+      <label class="f">브라우저 슬롯 <em class="perm">방장</em></label>
+      <ul class="manage-list" id="blockSlots"></ul>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 신고 ============ -->
+<div class="modal" id="reportModal" hidden>
+  <form class="sheet modal-card narrow" id="reportForm">
+    <div class="sheet-head"><h2>신고하기</h2><div class="sp"></div><button class="ibtn flat" type="button" data-close title="닫기"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <p class="hint" id="reportWho"></p>
+    <div class="chips" id="reportReasons">
+      <label class="chip-radio"><input type="radio" name="reason" value="spam" checked><span>도배 · 스팸</span></label>
+      <label class="chip-radio"><input type="radio" name="reason" value="abuse"><span>욕설 · 괴롭힘</span></label>
+      <label class="chip-radio"><input type="radio" name="reason" value="sexual"><span>음란 · 선정성</span></label>
+      <label class="chip-radio"><input type="radio" name="reason" value="other"><span>기타</span></label>
+    </div>
+    <label class="f" for="reportText">내용 (선택, 200자)</label>
+    <input id="reportText" maxlength="200" placeholder="어떤 일이 있었는지 적어 주세요">
+    <label class="toggle-row"><span>이 사람을 내 화면에서 숨기기<small>채팅 · 말풍선 · 목소리 · 얼굴 화면이 나에게만 보이지 않아요</small></span><input type="checkbox" id="reportHide" class="switch" checked></label>
+    <p class="error" id="reportError" hidden></p>
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" data-close>취소</button>
+      <button class="btn danger" type="submit">신고</button>
+    </div>
+  </form>
 </div>
 
 <div class="toast-wrap" id="toasts"></div>

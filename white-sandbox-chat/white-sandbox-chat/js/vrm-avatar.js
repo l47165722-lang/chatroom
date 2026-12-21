@@ -107,7 +107,8 @@ export function createVrmAnimator(vrm, THREE) {
     node.quaternion.copy(qx).multiply(qy).multiply(qz);
   }
 
-  return function update(dt, walk, phase, time) {
+  // post: 기본 동작을 입힌 뒤 vrm.update 직전에 호출 (트래킹 · 이모트 덮어쓰기용)
+  return function update(dt, walk, phase, time, post) {
     const a = idlePose(time), b = runPose(phase);
     for (const k of Object.keys(BONES)) {
       const n = nodes[k];
@@ -128,6 +129,7 @@ export function createVrmAnimator(vrm, THREE) {
     if (blinkT < 0) { blinkV = 1; blinkT = 2.5 + Math.random() * 3.5; }
     blinkV = Math.max(0, blinkV - dt * 7);
     vrm.expressionManager?.setValue('blink', Math.sin(Math.min(1, blinkV) * Math.PI));
+    post?.();
     vrm.update(dt);
   };
 }

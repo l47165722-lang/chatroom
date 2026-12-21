@@ -1,11 +1,12 @@
-// WebRTC 보이스 채팅 (풀 메시) — 시그널링은 Firebase Realtime Database 사용
+// WebRTC 보이스 · 영상 · 화면 공유 · 포즈 데이터 (풀 메시) — 시그널링은 Firebase Realtime Database 사용
 // - 참여자 쌍마다 RTCPeerConnection 1개. uid가 작은 쪽이 offer를 보냄
-// - 오디오 트랜시버를 처음부터 sendrecv로 협상 → 마이크 on/off는 replaceTrack만으로 (재협상 없음)
-// - Web Audio API AnalyserNode로 내 음성 크기를 측정해 "말하는 중" 판정
+// - 트랜시버 4개를 처음부터 sendrecv 로 협상: [0] 마이크 · [1] 카메라 · [2] 화면 영상 · [3] 화면 소리
+//   → 켜고 끄기는 replaceTrack 만으로 (재협상 없음). 예전 클라이언트(오디오 1개)와도 [0] 으로 호환돼요.
+// - DataChannel 'pose' (순서 없음 · 재전송 없음): 모션 트래킹 관절 값 (72바이트 고정, 받는 쪽에서 검증)
+// - 상대 소리는 AudioMixer(공간 오디오 · 개인 볼륨)를 거쳐 재생돼요.
 import { ref, push, remove, onChildAdded } from './firebase.js';
+import { MicPipeline } from './media.js';
 
-const SPEAK_THRESHOLD = 0.035; // RMS
-const SPEAK_HOLD_MS = 350;
 // 연결을 '죽었다'고 보고 새로 맺기까지 기다리는 시간. 너무 짧으면 일시적인 끊김마다 연결이 갈아엎어져 소리가 끊겨요.
 const DISCONNECT_GRACE_MS = 10000;
 const CONNECT_TIMEOUT_MS = { initiator: 12000, answerer: 16000 };
@@ -14,19 +15,30 @@ const RQ_SKIP_MS = 20000; // 막 연결된 상대가 보낸 오래된 재연결 
 const MAX_RETRIES = 6; // 도달 불가 상대에 대한 무한 시그널링 방지
 const BACKOFF_MS = [0, 4000, 8000, 16000, 30000, 30000];
 
+export const SLOTS = ['mic', 'cam', 'scr', 'scra'];
+const KINDS = ['audio', 'video', 'video', 'audio'];
+const POSE_MAX_BYTES = 256;
+const POSE_MAX_PER_SEC = 40; // 받는 쪽 속도 제한 (넘치면 버려요)
+
 export class Voice {
-  constructor({ db, code, uid, iceServers, onError }) {
+  constructor({ db, code, uid, iceServers, relayOnly = false, turn = false, mixer, onError, onMedia, onPose }) {
     this.db = db;
     this.code = code;
     this.uid = uid;
     this.iceServers = iceServers;
+    this.relayOnly = !!relayOnly && turn;
+    this.turn = !!turn;
+    this.mixer = mixer;
     this.onError = onError;
-    this.peers = new Map(); // uid -> {pc, sid, initiator, pending:[], audio, sender}
+    this.onMedia = onMedia; // (uid, slot, <video>|null)
+    this.onPose = onPose; // (uid, ArrayBuffer)
+    this.peers = new Map(); // uid -> {pc, sid, initiator, pending:[], senders:[], els:{}, dc}
     this.micOn = false;
+    this.mic = null; // MicPipeline
+    this.micOpts = { deviceId: '', gate: 0.035, gateOn: true };
+    this.local = [null, null, null, null]; // 슬롯별 보낼 트랙 (마이크는 track() 로)
     this.speakerMuted = false;
-    this.speaking = false;
     this.stopped = false;
-    this.stream = null;
     this.chain = Promise.resolve();
     this.unsub = null;
     this.members = new Set();
@@ -40,20 +52,25 @@ export class Voice {
     this.rqState = new Map(); // uid -> { attempts, nextAt }
     this.early = new Map(); // 'uid|sid' -> offer 보다 먼저 도착한 ICE 후보
     this.earlyTimers = new Map(); // 'uid|sid' -> timeout id
+    this.tuned = new Map(); // 'uid|slot' -> 마지막으로 적용한 인코딩 설정
     this.monT = setInterval(() => this.monitor(), 1000);
     this._statsFn = () => this.stats().then((r) => { console.log(JSON.stringify(r, null, 2)); return r; });
     window.voiceStats = this._statsFn;
   }
 
+  get speaking() { return !!(this.micOn && this.mic?.speaking); }
+  get level() { return this.mic?.level || 0; }
+
   // 콘솔에서 voiceStats() 로 연결/재생/수신 상태를 확인할 수 있어요 (문제 진단용)
   async stats() {
-    const out = { 내마이크: this.micOn, 내마이크트랙: this.stream?.getAudioTracks().map((t) => ({ enabled: t.enabled, muted: t.muted, state: t.readyState })), 스피커음소거: this.speakerMuted, 상대: {} };
+    const out = { 내마이크: this.micOn, 카메라: !!this.local[1], 화면공유: !!this.local[2], 스피커음소거: this.speakerMuted, IP보호: this.relayOnly, 상대: {} };
     for (const [id, p] of [...this.peers.entries()]) {
-      const o = { 연결: p.pc.connectionState, ice: p.pc.iceConnectionState, 재생요소: !!p.audio, 일시정지: p.audio?.paused, 음소거: p.audio?.muted };
+      const o = { 연결: p.pc.connectionState, ice: p.pc.iceConnectionState, 데이터채널: p.dc?.readyState || '-', 재생: Object.fromEntries(Object.entries(p.els).map(([k, el]) => [k, el ? (el.paused ? '일시정지' : '재생') : '-'])) };
       try {
         (await p.pc.getStats()).forEach((r) => {
-          if (r.type === 'inbound-rtp' && r.kind === 'audio') { o.받은바이트 = r.bytesReceived; o.받은소리크기 = r.audioLevel; }
-          if (r.type === 'outbound-rtp' && r.kind === 'audio') o.보낸바이트 = r.bytesSent;
+          if (r.type === 'inbound-rtp') o[`받음_${r.kind}`] = (o[`받음_${r.kind}`] || 0) + (r.bytesReceived || 0);
+          if (r.type === 'outbound-rtp') o[`보냄_${r.kind}`] = (o[`보냄_${r.kind}`] || 0) + (r.bytesSent || 0);
+          if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') o.경로 = r.currentRoundTripTime != null ? `${Math.round(r.currentRoundTripTime * 1000)}ms` : 'ok';
         });
       } catch { /* 피어가 닫힌 경우 무시 */ }
       out.상대[id.slice(0, 6)] = o;
@@ -61,9 +78,8 @@ export class Voice {
     return out;
   }
 
-  playPeer(peer) {
-    peer.audio.muted = this.speakerMuted;
-    return peer.audio.play().then(() => { this.blockedNotified = false; }).catch((e) => {
+  playEl(el) {
+    return el.play().then(() => { this.blockedNotified = false; }).catch((e) => {
       if (e?.name === 'NotAllowedError' && !this.blockedNotified) {
         this.blockedNotified = true;
         this.onError?.('브라우저가 상대 소리를 막고 있어요. 화면을 한 번 클릭하면 들려요');
@@ -72,8 +88,12 @@ export class Voice {
   }
 
   resumeAudio() {
+    if (this.stopped) return;
+    this.mixer?.resume();
     if (this.speakerMuted) return;
-    for (const p of this.peers.values()) if (p.audio?.srcObject && p.audio.paused) this.playPeer(p);
+    for (const p of this.peers.values()) {
+      for (const slot of ['mic', 'scra']) { const el = p.els[slot]; if (el?.srcObject && el.paused) this.playEl(el); }
+    }
   }
 
   inbox() { return ref(this.db, `signal/${this.code}/${this.uid}`); }
@@ -166,26 +186,48 @@ export class Voice {
 
   createPeer(id, initiator, sid = Math.random().toString(36).slice(2, 10)) {
     this.closePeer(id);
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers, iceCandidatePoolSize: 2 });
-    const peer = { pc, sid, initiator, pending: [], audio: null, sender: null, retries: 0, session: this.sessions?.[id], born: performance.now(), stateAt: performance.now() };
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers, iceCandidatePoolSize: 2, iceTransportPolicy: this.relayOnly ? 'relay' : 'all' });
+    const peer = { pc, sid, initiator, pending: [], senders: [null, null, null, null], els: {}, dc: null, poseN: 0, poseAt: 0, retries: 0, session: this.sessions?.[id], born: performance.now(), stateAt: performance.now() };
     this.peers.set(id, peer);
 
     if (initiator) {
-      const tr = pc.addTransceiver('audio', { direction: 'sendrecv' });
-      peer.sender = tr.sender;
-      if (this.track()) tr.sender.replaceTrack(this.track());
+      KINDS.forEach((kind, i) => {
+        const tr = pc.addTransceiver(kind, { direction: 'sendrecv' });
+        peer.senders[i] = tr.sender;
+        const t = this.trackFor(i);
+        if (t) tr.sender.replaceTrack(t).catch(() => {});
+      });
+      try { this.setupDc(id, peer, pc.createDataChannel('pose', { ordered: false, maxRetransmits: 0 })); } catch { /* DataChannel 미지원: 트래킹 동기화만 빠져요 */ }
     }
+    pc.ondatachannel = (e) => {
+      if (this.stopped || this.peers.get(id) !== peer) return;
+      if (e.channel.label === 'pose' && !peer.dc) this.setupDc(id, peer, e.channel); else e.channel.close();
+    };
     pc.onicecandidate = (e) => { if (e.candidate) this.send(id, 'cand', e.candidate.toJSON(), sid); };
     pc.ontrack = (e) => {
-      if (!peer.audio) {
-        peer.audio = document.createElement('audio');
-        peer.audio.autoplay = true;
-        peer.audio.playsInline = true;
-        peer.audio.style.display = 'none';
-        document.body.append(peer.audio);
+      if (this.stopped || this.peers.get(id) !== peer) return;
+      const idx = pc.getTransceivers().indexOf(e.transceiver);
+      const slot = SLOTS[idx] || (e.track.kind === 'audio' && idx <= 0 ? 'mic' : null);
+      if (!slot || KINDS[SLOTS.indexOf(slot)] !== e.track.kind) return;
+      const stream = new MediaStream([e.track]);
+      let el = peer.els[slot];
+      if (!el) {
+        el = document.createElement(e.track.kind === 'audio' ? 'audio' : 'video');
+        el.autoplay = true;
+        el.playsInline = true;
+        el.setAttribute('playsinline', '');
+        if (e.track.kind === 'video') el.muted = true;
+        (document.getElementById('mediaSink') || document.body).append(el);
+        peer.els[slot] = el;
       }
-      peer.audio.srcObject = e.streams[0] || new MediaStream([e.track]);
-      this.playPeer(peer);
+      el.srcObject = stream;
+      if (e.track.kind === 'audio') {
+        this.mixer?.attach(id, slot, stream, el);
+        if (!this.speakerMuted) this.playEl(el);
+      } else {
+        el.play().catch(() => {});
+        this.onMedia?.(id, slot, el);
+      }
     };
     pc.onconnectionstatechange = () => {
       peer.stateAt = performance.now();
@@ -194,6 +236,7 @@ export class Voice {
         peer.connectedAt = performance.now();
         this.retryState.delete(id);
         this.rqState.delete(id);
+        this.tuned.forEach((_, k) => { if (k.startsWith(id + '|')) this.tuned.delete(k); }); // 새 연결이면 화질 설정 다시 적용
       }
     };
     if (initiator) {
@@ -210,11 +253,36 @@ export class Voice {
     return peer;
   }
 
-  // 직접 연결이 계속 실패하면(대칭형 NAT·모바일 망 등) TURN 서버가 필요하다고 한 번만 안내
+  setupDc(id, peer, dc) {
+    peer.dc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.onmessage = (e) => {
+      if (this.stopped || this.peers.get(id) !== peer) return;
+      if (!(e.data instanceof ArrayBuffer) || e.data.byteLength > POSE_MAX_BYTES) return;
+      const now = performance.now();
+      if (now - peer.poseAt > 1000) { peer.poseAt = now; peer.poseN = 0; }
+      if (++peer.poseN > POSE_MAX_PER_SEC) return;
+      this.onPose?.(id, e.data);
+    };
+    dc.onclose = () => { if (peer.dc === dc) peer.dc = null; };
+  }
+
+  // 모든 상대에게 포즈 전송 (밀려 있으면 이번 프레임은 건너뛰어요)
+  sendPose(buf) {
+    if (this.stopped) return;
+    for (const p of this.peers.values()) {
+      const dc = p.dc;
+      if (dc?.readyState === 'open' && dc.bufferedAmount < 8192) { try { dc.send(buf); } catch { /* 닫히는 중 */ } }
+    }
+  }
+
+  // 직접 연결이 계속 실패하면(대칭형 NAT·모바일 망 등) 원인을 한 번만 안내
   warnUnreachable() {
     if (this.warned) return;
     this.warned = true;
-    this.onError?.('상대와 음성 연결에 실패했어요. 서로 다른 망에서는 TURN 서버 설정이 필요해요 (README 7번)');
+    this.onError?.(this.turn
+      ? '일부 참여자와 음성 · 영상 연결에 실패했어요. TURN 서버 상태나 방화벽을 확인해 주세요 (채팅 · 아바타는 계속 쓸 수 있어요)'
+      : '일부 참여자와 음성 · 영상 연결에 실패했어요. 서로 다른 망(회사 · 모바일 데이터)에서는 TURN 서버 설정이 필요해요 (README 참고)');
   }
 
   async handle(msg) {
@@ -237,13 +305,17 @@ export class Voice {
       this.earlyTimers.delete(key);
       await pc.setRemoteDescription(data);
       if (this.stopped || this.peers.get(from) !== peer) return;
-      const tr = pc.getTransceivers().find((t) => t.receiver.track?.kind === 'audio') || pc.getTransceivers()[0];
-      if (tr) {
+      // m-line 순서 = 슬롯 순서. 예전 클라이언트는 오디오 1개뿐이라 [0] 만 있어요
+      const trs = pc.getTransceivers();
+      for (let i = 0; i < Math.min(trs.length, KINDS.length); i++) {
+        const tr = trs[i];
+        if (tr.receiver.track?.kind !== KINDS[i]) continue;
         tr.direction = 'sendrecv';
-        peer.sender = tr.sender;
-        if (this.track()) await tr.sender.replaceTrack(this.track());
+        peer.senders[i] = tr.sender;
+        const t = this.trackFor(i);
+        if (t) await tr.sender.replaceTrack(t).catch(() => {});
+        if (this.stopped || this.peers.get(from) !== peer) return;
       }
-      if (this.stopped || this.peers.get(from) !== peer) return;
       const answer = await pc.createAnswer();
       if (this.stopped || this.peers.get(from) !== peer) return;
       await pc.setLocalDescription(answer);
@@ -296,72 +368,105 @@ export class Voice {
     const p = this.peers.get(id);
     if (!p) return;
     this.peers.delete(id);
+    try { p.dc?.close(); } catch { /* noop */ }
+    p.dc = null;
     try { p.pc.close(); } catch { /* noop */ }
-    if (p.audio) { p.audio.srcObject = null; p.audio.remove(); }
+    this.mixer?.detachUser(id);
+    for (const [slot, el] of Object.entries(p.els)) {
+      if (!el) continue;
+      el.pause?.();
+      el.srcObject = null;
+      el.remove();
+      if (el.tagName === 'VIDEO') this.onMedia?.(id, slot, null);
+    }
+    p.els = {};
+    for (const k of [...this.tuned.keys()]) if (k.startsWith(id + '|')) this.tuned.delete(k);
   }
 
-  track() { return this.micOn ? this.stream?.getAudioTracks()[0] || null : null; }
+  // ---- 보낼 트랙 ----
+  track() { return this.micOn ? this.mic?.track || null : null; }
+  trackFor(i) { return i === 0 ? this.track() : this.local[i]; }
+  replaceSlot(i) {
+    const t = this.trackFor(i);
+    for (const p of this.peers.values()) p.senders[i]?.replaceTrack(t).catch(() => {});
+  }
 
-  async setMic(on) {
-    if (on === this.micOn) return;
+  async setMic(on, opts) {
+    if (opts) this.micOpts = { ...this.micOpts, ...opts };
+    if (on === this.micOn && !opts?.restart) return;
     if (on) {
       if (this.stopped) return;
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('이 브라우저는 마이크를 지원하지 않아요 (HTTPS 필요)');
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      if (this.stopped) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      this.stream = stream;
+      const next = new MicPipeline(this.micOpts);
+      this.pendingMic = next;
+      try { await next.start(); } catch (e) { if (this.pendingMic === next) this.pendingMic = null; throw e; }
+      if (this.stopped || this.pendingMic !== next) { next.stop(); return; }
+      this.pendingMic = null;
+      const old = this.mic;
+      this.mic = next;
       this.micOn = true;
-      this.startMeter();
-    } else {
-      this.micOn = false;
-      this.stopMeter();
-      this.stream?.getTracks().forEach((t) => t.stop());
-      this.stream = null;
+      this.replaceSlot(0);
+      old?.stop();
+      return;
     }
-    const t = this.track();
-    for (const p of this.peers.values()) p.sender?.replaceTrack(t).catch(() => {});
+    this.micOn = false;
+    this.pendingMic?.stop();
+    this.pendingMic = null;
+    this.replaceSlot(0);
+    this.mic?.stop();
+    this.mic = null;
+  }
+  setGate(gate, gateOn) {
+    this.micOpts = { ...this.micOpts, gate, gateOn };
+    this.mic?.setGate(gate, gateOn);
+  }
+  async setMicDevice(deviceId) {
+    this.micOpts.deviceId = deviceId;
+    if (this.micOn) await this.setMic(true, { deviceId, restart: true });
+  }
+
+  // 카메라 트랙 (null = 끔). 스트림 획득 · 해제는 CameraSource 가 맡아요
+  setCam(track) {
+    if (this.stopped) return;
+    this.local[1] = track || null;
+    this.replaceSlot(1);
+    this.tuned.forEach((_, k) => { if (k.endsWith('|cam')) this.tuned.delete(k); });
+  }
+  // 화면 공유 트랙 (영상 · 소리). null 이면 중지
+  setScreen(video, audio) {
+    if (this.stopped) return;
+    this.local[2] = video || null;
+    this.local[3] = audio || null;
+    if (video) video.contentHint = 'detail';
+    this.replaceSlot(2);
+    this.replaceSlot(3);
+    if (video) for (const id of this.peers.keys()) this.tune(id, 'scr', { maxBitrate: 1_500_000, maxFramerate: 15, scale: 1, active: true });
+  }
+
+  // 적응형 화질: 인원 수 · 거리 · 화면 안 보임 여부에 따라 상대별 카메라 인코딩을 바꿔요
+  tune(id, slot, { maxBitrate, maxFramerate, scale = 1, active = true }) {
+    const p = this.peers.get(id);
+    const sender = p?.senders[SLOTS.indexOf(slot)];
+    if (!sender || p.pc.connectionState !== 'connected') return;
+    const key = id + '|' + slot, sig = `${maxBitrate}|${maxFramerate}|${scale}|${active}`;
+    if (this.tuned.get(key) === sig) return;
+    this.tuned.set(key, sig);
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) params.encodings = [{}];
+      const enc = params.encodings[0];
+      enc.active = active;
+      enc.maxBitrate = maxBitrate;
+      enc.maxFramerate = maxFramerate;
+      if (sender.track?.kind === 'video') enc.scaleResolutionDownBy = scale;
+      sender.setParameters(params).catch(() => this.tuned.delete(key));
+    } catch { this.tuned.delete(key); }
   }
 
   setSpeakerMuted(m) {
     this.speakerMuted = m;
-    for (const p of this.peers.values()) {
-      if (p.audio) { p.audio.muted = m; if (!m) p.audio.play().catch(() => {}); }
-    }
-  }
-
-  // ---- 말하기 감지 (Web Audio API) ----
-  startMeter() {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    this.actx = new Ctx();
-    this.actx.resume?.();
-    const src = this.actx.createMediaStreamSource(this.stream);
-    const an = this.actx.createAnalyser();
-    an.fftSize = 512;
-    src.connect(an);
-    const buf = new Float32Array(an.fftSize);
-    let lastLoud = 0;
-    this.meterT = setInterval(() => {
-      an.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-      const rms = Math.sqrt(sum / buf.length);
-      const now = performance.now();
-      if (rms > SPEAK_THRESHOLD) lastLoud = now;
-      this.level = rms;
-      this.speaking = this.micOn && now - lastLoud < SPEAK_HOLD_MS;
-    }, 60);
-  }
-
-  stopMeter() {
-    clearInterval(this.meterT);
-    this.actx?.close().catch(() => {});
-    this.actx = null;
-    this.speaking = false;
+    this.mixer?.setMuted(m);
+    if (!m) this.resumeAudio();
   }
 
   stop() {
@@ -373,11 +478,16 @@ export class Voice {
     this.early.clear();
     this.retryState.clear();
     this.rqState.clear();
+    this.tuned.clear();
     for (const ev of ['pointerdown', 'keydown', 'touchend']) removeEventListener(ev, this.kick, true);
     this.unsub?.();
     for (const id of [...this.peers.keys()]) this.closePeer(id);
-    this.setMic(false).catch(() => {});
-    this.stopMeter();
+    this.micOn = false;
+    this.pendingMic?.stop();
+    this.pendingMic = null;
+    this.mic?.stop();
+    this.mic = null;
+    this.local = [null, null, null, null]; // 카메라 · 화면 트랙 자체는 주인(CameraSource · ScreenShare)이 정지해요
     if (window.voiceStats === this._statsFn) delete window.voiceStats;
   }
 }

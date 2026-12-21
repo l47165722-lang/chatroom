@@ -9,8 +9,9 @@ import { createAvatar, AVATAR_COLORS, EAR_TYPES, ACC_TYPES, DEFAULT_PROFILE } fr
 import { createWorld, THEMES, normalizeTheme } from './world.js';
 import { AVATAR_MODELS, avatarModel, avatarUrl, probeFile, disposeObject } from './assets.js';
 import { Room, emptyRoomPaths } from './room.js';
-import { listFiles, bus as libBus } from './library.js';
+import { listFiles, isCustomId, bus as libBus } from './library.js';
 import { initLibraryUI, openLibrary } from './library-ui.js';
+import { isSharedId, uploadShared, sharedFor, localIdFor, sharingAvailable, deleteShared } from './storage.js';
 
 const state = {
   user: null,
@@ -43,7 +44,7 @@ function authErrorText(e) {
   return m[e.code] || `로그인 실패: ${e.message}`;
 }
 
-// 로그인 화면 배경: 화이트 샌드박스 + 미니미들이 아장아장
+// 로그인 화면 배경: 챗룸 화이트 맵 + 미니미들이 아장아장
 let hero = null;
 function startHero() {
   if (hero) return;
@@ -131,7 +132,16 @@ function renderMe() {
 }
 
 // ================= 내 3D 파일 (아바타 · 맵) =================
-initLibraryUI({ getAvatarId: () => state.profile?.model || 'mini', applyAvatar: applyAvatarModel });
+initLibraryUI({
+  getAvatarId: () => localModel(state.profile?.model),
+  applyAvatar: applyAvatarModel,
+  shareAvatar,
+  onRemove: async (id) => {
+    const s = sharedFor(id);
+    if (s && state.profile?.model === s.id) await applyAvatarModel('mini');
+    await deleteShared(id);
+  },
+});
 $('#lobbyFiles').onclick = () => openLibrary('avatar');
 $('#roomFiles').onclick = () => openLibrary('avatar');
 $('#profileFiles').onclick = () => openLibrary('avatar');
@@ -140,12 +150,45 @@ libBus.addEventListener('change', () => { if (!$('#profileModal').hidden) render
 const toDb = (p) => {
   const o = { nickname: p.nickname, color: p.color, ears: p.ears, acc: p.acc, model: p.model || 'mini', updatedAt: serverTimestamp() };
   if (p.photo) { o.photo = p.photo; o.pv = p.pv || Date.now(); }
+  if (isSharedId(p.model) && (p.mf === 'glb' || p.mf === 'vrm')) o.mf = p.mf;
   return o;
 };
+// 내 파일(u-…)을 공유 저장소에 올려 두었으면 공유 id(s-…)로 바꿔 저장해요 → 다른 사람 화면에도 보여요
+function resolveModel(id) {
+  if (isCustomId(id)) { const s = sharedFor(id); if (s) return { model: s.id, mf: s.fmt }; }
+  if (isSharedId(id)) return { model: id, mf: state.profile?.mf === 'vrm' ? 'vrm' : 'glb' };
+  return { model: id || 'mini', mf: null };
+}
+const localModel = (m) => (isSharedId(m) ? localIdFor(m) || m : m || 'mini');
+
+async function shareAvatar(localId) {
+  if (!sharingAvailable()) { toast('공유 저장소가 설정되지 않았어요 · 이 아바타는 이 기기에서만 보여요 (README 참고)', 'err'); return false; }
+  try {
+    loading(true);
+    await uploadShared(localId);
+  } catch (e) {
+    toast(e.message + ' · 이 기기에만 저장돼요 (다른 사람에게는 미니미로 보여요)', 'err');
+    return false;
+  } finally { loading(false); }
+  await applyAvatarModel(localId);
+  return true;
+}
+
+// 프리셋의 외형(캐릭터 · 컬러 · 귀 · 장식)을 프로필에 반영
+async function applyLook(look) {
+  if (!state.profile) return;
+  const next = { ...state.profile, color: look.color, ears: look.ears, acc: look.acc, model: look.model || 'mini', mf: look.mf || null };
+  if (isCustomId(next.model)) Object.assign(next, resolveModel(next.model));
+  try { await set(ref(db, `users/${state.user.uid}`), toDb(next)); } catch (err) { toast('외형을 바꾸지 못했어요: ' + err.message, 'err'); return; }
+  state.profile = { ...next, updatedAt: Date.now() };
+  renderMe();
+  state.room?.updateMyProfile(state.profile);
+}
 // 보관함에서 고른 아바타를 프로필에 바로 반영
 async function applyAvatarModel(id) {
   if (!state.profile) { toast('먼저 프로필을 만들어 주세요', 'err'); return; }
-  const next = { ...state.profile, model: id };
+  const r = resolveModel(id);
+  const next = { ...state.profile, model: r.model, mf: r.mf };
   try {
     await set(ref(db, `users/${state.user.uid}`), toDb(next));
   } catch (err) { toast('적용 실패: ' + err.message, 'err'); return; }
@@ -153,7 +196,10 @@ async function applyAvatarModel(id) {
   renderMe();
   state.room?.updateMyProfile(state.profile);
   if (draft) { draft.model = id; renderModelGrid(); preview?.update(); }
-  toast(id === 'mini' ? '기본 미니미로 바꿨어요' : '아바타를 적용했어요 · 다른 사람에게는 미니미로 보여요');
+  toast(id === 'mini' ? '기본 미니미로 바꿨어요'
+    : isSharedId(r.model) ? '아바타를 적용했어요 · 모두에게 보여요'
+      : isCustomId(r.model) ? `아바타를 적용했어요 · 다른 사람에게는 미니미로 보여요${sharingAvailable() ? " ('모두에게 공유'를 누르면 함께 보여요)" : ''}`
+        : '아바타를 적용했어요');
 }
 
 // ================= 프로필 =================
@@ -161,6 +207,8 @@ let preview = null;
 let draft = null;
 function openProfile(required = false) {
   draft = { ...DEFAULT_PROFILE, ...(state.profile || {}) };
+  draft.model = localModel(draft.model);
+  draft.owner = state.user?.uid;
   if (!draft.nickname && state.user?.displayName) draft.nickname = state.user.displayName.slice(0, 12);
   $('#profileTitle').textContent = required ? '프로필 만들기' : '프로필';
   $('#profileCancel').hidden = required;
@@ -207,7 +255,8 @@ $('#profileForm').onsubmit = async (e) => {
   e.preventDefault();
   const nickname = $('#nickInput').value.trim();
   if (!validNick(nickname)) { $('#profileError').textContent = '닉네임은 2~12자로 입력해 주세요.'; $('#profileError').hidden = false; return; }
-  const next = { nickname, color: draft.color, ears: draft.ears, acc: draft.acc, model: draft.model || 'mini', photo: draft.photo || null, pv: draft.pv || null };
+  const r = resolveModel(draft.model || 'mini');
+  const next = { nickname, color: draft.color, ears: draft.ears, acc: draft.acc, model: r.model, mf: r.mf, photo: draft.photo || null, pv: draft.pv || null };
   try {
     await set(ref(db, `users/${state.user.uid}`), toDb(next));
     state.profile = { ...next, pv: next.photo ? (next.pv || Date.now()) : null, updatedAt: Date.now() };
@@ -409,7 +458,7 @@ $('#codeInput').oninput = (e) => { e.target.value = e.target.value.replace(/\D/g
 let newTheme = 'white';
 $('#openCreate').onclick = () => {
   if (!state.profile) { openProfile(true); return; }
-  $('#cTitle').value = `${state.profile.nickname}의 샌드박스`;
+  $('#cTitle').value = `${state.profile.nickname}의 챗룸`;
   $('#cPrivate').checked = false;
   $('#cMax').value = 8; $('#cMaxLabel').textContent = '8';
   $('#createError').hidden = true;
@@ -479,7 +528,7 @@ async function enterRoom(code) {
   stopLobby();
   showScreen('roomScreen');
   const room = new Room({
-    db, user: state.user, profile: state.profile, code,
+    db, user: state.user, profile: state.profile, code, onApplyLook: applyLook,
     onExit: (reason) => {
       state.room = null;
       if (reason) toast(reason, reason.includes('강퇴') || reason.includes('차단') ? 'err' : '');

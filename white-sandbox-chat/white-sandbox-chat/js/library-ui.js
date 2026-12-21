@@ -1,13 +1,14 @@
 // '내 3D 파일' 모달: .glb · .vrm 업로드 · 이름 수정 · 적용 · 삭제
 import { $, $$, esc, toast, icon, showModal } from './ui.js';
 import { listFiles, addFile, renameFile, removeFile, bus, getActiveMap, setActiveMap, fmtSize } from './library.js';
+import { sharedFor, sharingAvailable } from './storage.js';
 
 let kind = 'avatar';
-let hooks = { getAvatarId: () => 'mini', applyAvatar: () => {} };
+let hooks = { getAvatarId: () => 'mini', applyAvatar: () => {}, shareAvatar: async () => false, onRemove: async () => {} };
 let seq = 0;
 
 const HINT = {
-  avatar: '올린 아바타는 이 브라우저에 저장돼요. 다른 사람 화면에는 미니미로 보이고, 나에게만 내 파일로 보여요. .vrm 은 머리카락·옷 흔들림과 눈 깜빡임도 적용돼요.',
+  avatar: '올린 아바타는 이 브라우저에 저장돼요. \'모두에게 공유\'를 누르면 공유 저장소에 올라가 다른 사람 화면에도 보여요(최대 30MB). 공유하지 않으면 다른 사람에게는 미니미로 보여요. .vrm 은 머리카락·옷 흔들림과 눈 깜빡임도 적용돼요.',
   map: '올린 맵은 이 브라우저에 저장되고 나에게만 보여요. 적용하면 방의 기본 맵 대신 이 파일이 표시돼요.',
 };
 const isOpen = () => !$('#libModal').hidden;
@@ -48,7 +49,7 @@ async function upload(files) {
 async function render() {
   const my = ++seq;
   $$('#libTabs button').forEach((b) => b.classList.toggle('on', b.dataset.kind === kind));
-  $('#libHint').textContent = HINT[kind];
+  $('#libHint').textContent = HINT[kind] + (kind === 'avatar' && !sharingAvailable() ? ' (지금은 공유 저장소가 설정되지 않아 이 기기에서만 보여요)' : '');
   const dt = $('#libDropText');
   if (dt) dt.innerHTML = kind === 'avatar' ? '<b>.glb · .vrm 파일</b>을 끌어다 놓거나 눌러서 선택' : '<b>.glb 파일</b>을 끌어다 놓거나 눌러서 선택';
   $('#libFile').accept = kind === 'avatar' ? '.glb,.vrm,model/gltf-binary' : '.glb,model/gltf-binary';
@@ -94,6 +95,17 @@ function row({ id, name, meta, active, fixed }) {
     b.onclick = () => apply(id);
     acts.append(b);
   }
+  if (!fixed && kind === 'avatar') {
+    if (sharedFor(id)) acts.insertAdjacentHTML('afterbegin', '<span class="state-tag" title="공유 저장소에 올라가 있어요 · 모두에게 보여요">공유됨</span>');
+    else if (sharingAvailable()) {
+      const sh = document.createElement('button');
+      sh.className = 'btn small';
+      sh.textContent = '모두에게 공유';
+      sh.title = '공유 저장소에 올려 다른 사람 화면에도 이 아바타가 보이게 해요';
+      sh.onclick = async () => { sh.disabled = true; await hooks.shareAvatar(id); sh.disabled = false; render(); };
+      acts.prepend(sh);
+    }
+  }
   if (!fixed) {
     const d = document.createElement('button');
     d.className = 'ibtn flat';
@@ -102,6 +114,7 @@ function row({ id, name, meta, active, fixed }) {
     d.onclick = async () => {
       if (!confirm(`'${$('.lib-name', li).value}' 파일을 삭제할까요?`)) return;
       if (kind === 'avatar' && hooks.getAvatarId() === id) await hooks.applyAvatar('mini');
+      if (kind === 'avatar') await hooks.onRemove(id).catch(() => {});
       await removeFile(id).catch((e) => toast(e.message, 'err'));
     };
     acts.append(d);

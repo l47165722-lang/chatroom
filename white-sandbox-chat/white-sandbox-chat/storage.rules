@@ -1,0 +1,21 @@
+rules_version = '2';
+// 챗룸 공유 아바타 저장소 (Firebase Storage)
+// - 로그인한 사용자만 읽을 수 있어요.
+// - 자기 폴더(avatars/{내 uid}/)에만, 정해진 이름(s-xxxxxxxx.glb|vrm) · 크기(30MB) · 형식으로 '새로' 올릴 수 있어요 (덮어쓰기 불가).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /avatars/{uid}/{file} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && file.matches('^s-[a-z0-9]{8}[.](glb|vrm)$')
+        && request.resource.size > 12
+        && request.resource.size <= 30 * 1024 * 1024
+        && request.resource.contentType == 'model/gltf-binary';
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+    match /{all=**} {
+      allow read, write: if false;
+    }
+  }
+}

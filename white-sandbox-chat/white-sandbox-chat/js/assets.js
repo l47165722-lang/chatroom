@@ -27,6 +27,8 @@ export const avatarModel = (id) => AVATAR_MODELS.find((m) => m.id === id) || AVA
 // 사용자가 직접 올린 .glb (이 브라우저에만 저장돼 있어요)
 export { isCustomId };
 export const customAvatarUrl = (id) => getFileUrl(id);
+// 공유 저장소에 올린 아바타 (주인 uid + id 로만 주소를 만들어요)
+export { isSharedId, sharedAvatarUrl } from './storage.js';
 export const avatarUrl = (m, file = m.file) => AVATAR_BASE + file;
 
 // ---------------------------------------------------------------- 맵 소품 키트

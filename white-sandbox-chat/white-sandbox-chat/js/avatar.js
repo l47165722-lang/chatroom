@@ -4,7 +4,10 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { prepareStaticRig } from './rig-static.js';
 import { loadVrm, disposeVrm, createVrmAnimator } from './vrm-avatar.js';
 import { getFileMeta } from './library.js';
-import { avatarModel, avatarUrl, loadModel, fitModel, isCustomId, customAvatarUrl } from './assets.js';
+import { avatarModel, avatarUrl, loadModel, fitModel, isCustomId, customAvatarUrl, isSharedId, sharedAvatarUrl } from './assets.js';
+import { createPoseState, stepPose, vrmBoneRig, guessBoneRig, mergeFrames } from './posing.js';
+import { emoteById, emoteFrame, sitFrame, lieFrame } from './emotes.js';
+import { createFacePlane } from './facecam.js';
 
 export const AVATAR_COLORS = [
   '#ffb3c7', '#ff9aa2', '#ffc8a8', '#ffd59e', '#fff09e', '#bdf2c0',
@@ -23,10 +26,13 @@ export const DEFAULT_PROFILE = { nickname: '', color: '#a8e6ff', ears: 'cat', ac
 // .glb 캐릭터를 맞출 기준 키(m). 미니미 전체 높이와 비슷하게 맞춰 맵 비율이 어긋나지 않게 해요.
 const GLB_TARGET_H = 1.35;
 
-// 점프: 기존(최고점 약 0.5m)보다 블록 1칸(1m) 더 높게 → 최고점 약 1.5m
-const GRAVITY = 16;
+// 점프: 최고점 약 1.5m → 블록 1칸(1m)은 한 번에 올라가요. 실제 Y 이동은 room.js 의 물리가 담당하고,
+// 아바타는 찌그러짐(squash) 연출만 해요. 예전 버전 클라이언트(y 를 보내지 않음)는 legacy 바운스로 보여 줘요.
+export const GRAVITY = 16;
 export const JUMP_PEAK = 1.525;
-const JUMP_V = Math.sqrt(2 * GRAVITY * JUMP_PEAK);
+export const JUMP_V = Math.sqrt(2 * GRAVITY * JUMP_PEAK);
+const NECK_Y = 0.55; // 미니미 고개 회전 중심
+const TRACK_STALE_MS = 1200;
 
 const SKIN = 0xfff1e6;
 const geoCache = new Map();
@@ -205,10 +211,18 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
   // .glb 모델 상태
   const glbRoot = new THREE.Group(); // 점프/뒤뚱 모션을 적용하는 컨테이너
   root.add(glbRoot);
-  let glb = null; // { holder, model, mixer, idle, walk, cur, height, radius }
+  let glb = null; // { holder, model, mixer, idle, walk, cur, height, radius, bones, hipsY }
   let curModelId = null, modelToken = 0, modelState = 'mini';
   let ringBase = 1;
   const api = {};
+
+  // 포즈(트래킹 · 이모트 · 앉기) / 얼굴 카메라 평면
+  const pose = createPoseState();
+  const face = createFacePlane();
+  let trackFrame = null, trackAt = 0;
+  let emote = null; // { id, t }
+  let seat = null; // 'sit' | 'lie' | null
+  const fx = { bounce: 0, sway: 0, spin: 0 };
   const setModelState = (st) => { modelState = st; api.onModelState?.(st); };
 
   function build(p) {
@@ -311,8 +325,40 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
 
     head.add(buildEars(p.ears, color));
     head.add(buildAccessory(p.acc, color));
-    bob.add(head);
-    if (!glb) attachCrownMini();
+    // 목 위치를 중심으로 고개를 돌릴 수 있게 피벗으로 감싸요 (트래킹 · 끄덕이기)
+    const headPivot = new THREE.Group();
+    headPivot.position.y = NECK_Y;
+    head.position.y = -NECK_Y;
+    headPivot.add(head);
+    parts.headPivot = headPivot;
+    bob.add(headPivot);
+    if (!glb) { attachCrownMini(); attachFaceMini(); }
+  }
+
+  function attachFaceMini() {
+    parts.head.add(face.group);
+    face.group.position.set(0, HEAD_Y - 0.01, HEAD_R + 0.05);
+    face.group.quaternion.identity();
+    face.group.scale.setScalar(0.5);
+  }
+  function attachFaceGlb() {
+    glbRoot.add(face.group);
+    face.group.scale.setScalar(Math.max(0.28, Math.min(0.55, glb.height * 0.27)));
+    placeFaceGlb();
+  }
+  const _fp = new THREE.Vector3(), _fq = new THREE.Quaternion(), _fo = new THREE.Vector3();
+  // .glb · .vrm: 머리 뼈가 있으면 그 위치·회전을 따라가고, 없으면 키 기준으로 놓아요
+  function placeFaceGlb() {
+    if (!glb || face.group.parent !== glbRoot) return;
+    const h = glb.height;
+    if (glb.bones?.headFrame(_fp, _fq)) {
+      _fo.set(0, h * 0.06, h * 0.09).applyQuaternion(_fq);
+      face.group.position.copy(_fp).add(_fo);
+      face.group.quaternion.copy(_fq);
+    } else {
+      face.group.position.set(0, h * 0.84, Math.max(0.12, glb.radius * 0.6) + 0.06);
+      face.group.quaternion.copy(pose.w.head > 0.01 ? _fq.identity().slerp(pose.q.head, pose.w.head) : _fq.identity());
+    }
   }
 
   function attachCrownMini() {
@@ -340,33 +386,53 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
   }
 
   // 외부 .glb 로딩: 성공하면 교체, 실패하면 미니미 유지(폴백)
-  async function loadGlb(id) {
+  // 엉덩이 높이(앉을 때 몸을 내리는 정도)
+  function hipsHeight(node, holder) {
+    if (!node) return 0;
+    holder.updateMatrixWorld(true);
+    return Math.max(0, holder.worldToLocal(node.getWorldPosition(new THREE.Vector3())).y);
+  }
+
+  async function loadGlb(id, fmtHint) {
     const token = ++modelToken;
     const custom = isCustomId(id);
-    const info = custom ? { custom: true } : avatarModel(id);
-    if (!custom && (info.builtin || !info.file)) { showMini(); return; }
+    const shared = isSharedId(id);
+    const info = custom || shared ? { custom: true } : avatarModel(id);
+    if (!custom && !shared && (info.builtin || !info.file)) { showMini(); return; }
     setModelState('loading');
     try {
-      const url = custom ? await customAvatarUrl(id) : avatarUrl(info);
+      let url, isVrm = false;
+      if (shared) {
+        // 공유 저장소: 주인 uid + 파일 id 로만 주소를 만들어요 (임의 URL 은 받지 않아요)
+        const r = await sharedAvatarUrl(api.owner, id, fmtHint);
+        if (!r) throw new Error('공유 아바타를 불러올 수 없어요');
+        url = r.url; isVrm = r.fmt === 'vrm';
+      } else {
+        url = custom ? await customAvatarUrl(id) : avatarUrl(info);
+        if (custom) isVrm = (await getFileMeta(id))?.fmt === 'vrm';
+      }
       if (!url) throw new Error('내 파일을 찾을 수 없어요 (이 기기에 저장된 파일만 보여요)');
       if (token !== modelToken) return;
-      if (custom && (await getFileMeta(id))?.fmt === 'vrm') {
+      if (isVrm) {
         const { vrm } = await loadVrm(url);
         if (token !== modelToken) { disposeVrm(vrm).catch(() => {}); return; }
         const fit = fitModel(vrm.scene, GLB_TARGET_H);
         clearGlb();
         glbRoot.add(fit.holder);
         glb = { holder: fit.holder, model: vrm.scene, vrm, vrmAnim: createVrmAnimator(vrm, THREE), rig: null, mixer: null, idle: null, walk: null, cur: null, height: fit.height, radius: Math.max(fit.width, fit.depth) / 2 };
+        glb.bones = vrmBoneRig(vrm, fit.holder);
+        glb.hipsY = hipsHeight(vrm.humanoid?.getNormalizedBoneNode('hips'), fit.holder);
         // T포즈 그대로 재면 팔 너비가 반지름이 돼서, 그림자 링 크기는 몸통 기준으로 제한
         glb.radius = Math.min(glb.radius, 0.45);
         bob.visible = false;
         attachCrownGlb();
+        attachFaceGlb();
         ringBase = Math.max(0.9, Math.min(2.2, (glb.radius + 0.12) / 0.4));
         blob.scale.setScalar(ringBase);
         setModelState('ready');
         return;
       }
-      const gltf = await loadModel(url, custom ? 60000 : undefined);
+      const gltf = await loadModel(url, custom || shared ? 60000 : undefined);
       if (token !== modelToken) return;
       let clips = [...(gltf.animations || [])];
       for (const f of info.animFiles || []) {
@@ -383,6 +449,12 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
       clearGlb();
       glbRoot.add(fit.holder);
       glb = { holder: fit.holder, model, rig, mixer: null, idle: null, walk: null, cur: null, height: fit.height, radius: Math.max(fit.width, fit.depth) / 2 };
+      glb.bones = rig ? null : guessBoneRig(model, fit.holder);
+      if (glb.bones) {
+        let hips = null;
+        model.traverse((o) => { if (!hips && o.isBone && /hips|pelvis/i.test(o.name)) hips = o; });
+        glb.hipsY = hipsHeight(hips, fit.holder);
+      }
       const find = (re) => clips.find((c) => re.test(c.name));
       const idleClip = find(/idle/i) || null;
       const walkClip = find(/walk/i) || find(/run|sprint/i) || null;
@@ -395,6 +467,7 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
       }
       bob.visible = false;
       attachCrownGlb();
+      attachFaceGlb();
       ringBase = Math.max(0.9, Math.min(2.2, (glb.radius + 0.12) / 0.4));
       blob.scale.setScalar(ringBase);
       setModelState('ready');
@@ -410,6 +483,7 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     bob.visible = true;
     ringBase = 1;
     attachCrownMini();
+    if (parts.head) attachFaceMini();
     if (modelState !== 'fallback') setModelState('mini');
   }
 
@@ -419,11 +493,12 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
       curProfile = key;
       build(p);
     }
+    if (p.owner) api.owner = p.owner;
     const model = p.model || 'mini';
     if (model !== curModelId) {
       curModelId = model;
       modelState = 'mini';
-      if (model === 'mini') { modelToken++; showMini(); } else loadGlb(model); // 로딩 중에는 미니미를 보여줌
+      if (model === 'mini') { modelToken++; showMini(); } else loadGlb(model, p.mf); // 로딩 중에는 미니미를 보여줌
     }
   }
   setProfile(profile);
@@ -433,15 +508,76 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
   let jumpV = 0, jumpY = 0, squash = 0;
   let speaking = false, ringT = 0, blinkT = 2 + Math.random() * 3;
 
-  function updateGlb(dt, moving) {
-    // 점프 (물리)
+  // legacy(예전 클라이언트) 바운스: 실제 y 없이 몸만 튀어 올라요
+  function stepLegacyJump(dt) {
     if (jumpY > 0 || jumpV > 0) {
       jumpY += jumpV * dt - 0.5 * GRAVITY * dt * dt; // 정확한 포물선(프레임 속도와 무관)
       jumpV -= GRAVITY * dt;
       if (jumpY <= 0) { jumpY = 0; jumpV = 0; squash = 0.22; }
     }
     squash += (0 - squash) * Math.min(1, dt * 9);
+  }
 
+  // 이번 프레임의 목표 포즈: 앉기/눕기 → 트래킹 → 이모트 순서로 덮어써요
+  function targetFrame(dt) {
+    let em = null;
+    if (emote) {
+      emote.t += dt;
+      const def = emoteById(emote.id);
+      if (!def || (def.dur > 0 && emote.t > def.dur)) emote = null;
+      else em = emoteFrame(emote.id, emote.t, fx);
+    }
+    if (!em) { fx.bounce = 0; fx.sway = 0; fx.spin = 0; }
+    if (trackFrame && performance.now() - trackAt > TRACK_STALE_MS) trackFrame = null;
+    const base = seat === 'sit' ? sitFrame(idleT) : seat === 'lie' ? lieFrame(idleT) : null;
+    // 앉아 있을 때 이모트(예: 손 흔들기)는 다리 자세는 건드리지 않아요
+    if (em && seat && emote?.id !== 4) { delete em.lul; delete em.lll; delete em.rul; delete em.rll; }
+    return mergeFrames(base, trackFrame, em);
+  }
+
+  const _mq = new THREE.Quaternion(), _md = new THREE.Vector3();
+  const REST_ARM = [new THREE.Vector3(-0.085, -0.17, 0).normalize(), new THREE.Vector3(0.085, -0.17, 0).normalize()];
+  const REST_LEG = new THREE.Vector3(0, -1, 0);
+  // 미니미: 팔(어깨 피벗) · 다리(엉덩이 피벗) · 고개 · 표정
+  function applyMini() {
+    const w = pose.w;
+    parts.headPivot.quaternion.identity();
+    if (w.head > 0.01) parts.headPivot.quaternion.slerp(pose.q.head, w.head);
+    if (w.torso > 0.01) bob.quaternion.multiply(_mq.identity().slerp(pose.q.torso, w.torso * 0.5));
+    const arm = (i, ua, la) => {
+      const k = Math.max(w[ua], w[la]);
+      if (k < 0.01) return;
+      _md.copy(pose.v[ua]).add(pose.v[la]).normalize();
+      parts.arms[i].quaternion.slerp(_mq.setFromUnitVectors(REST_ARM[i], _md), k);
+    };
+    arm(0, 'rua', 'rla'); arm(1, 'lua', 'lla');
+    const leg = (i, ul) => { if (w[ul] > 0.01) parts.legs[i].quaternion.slerp(_mq.setFromUnitVectors(REST_LEG, pose.v[ul]), w[ul]); };
+    leg(0, 'rul'); leg(1, 'lul');
+    if (pose.faceW > 0.01) {
+      const f = pose.face, k = pose.faceW;
+      parts.eyes[0].scale.y *= 1 - f.blinkR * 0.85 * k;
+      parts.eyes[1].scale.y *= 1 - f.blinkL * 0.85 * k;
+      parts.mouth.scale.y = Math.max(parts.mouth.scale.y, 1 + f.jaw * 3 * k);
+      parts.mouth.scale.x = 1 + f.smile * 0.6 * k;
+    } else parts.mouth.scale.x = 1;
+  }
+  // VRM 표정 (트래킹 중일 때만 덮어써요)
+  function applyVrmFace() {
+    const em = glb.vrm?.expressionManager;
+    if (!em || pose.faceW < 0.01) return;
+    const f = pose.face, k = pose.faceW;
+    em.setValue('blink', em.getValue('blink') * (1 - k));
+    em.setValue('blinkLeft', f.blinkL * k);
+    em.setValue('blinkRight', f.blinkR * k);
+    em.setValue('aa', Math.min(1, f.jaw * 1.4) * k);
+    em.setValue('happy', f.smile * 0.7 * k);
+  }
+
+  function updateGlb(dt, moving) {
+    stepLegacyJump(dt);
+    stepPose(pose, targetFrame(dt), dt);
+
+    if (!glb.vrm) glb.bones?.reset();
     if (glb.mixer) {
       // Idle ↔ Walk 크로스페이드
       const want = (moving && glb.walk) ? glb.walk : (glb.idle || glb.walk);
@@ -455,13 +591,18 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     }
     // 애니메이션 클립이 없는 모델: 걸을 때 통통/뒤뚱으로 대체
     glb.rig?.set(walkAmt, phase, idleT);
-    glb.vrmAnim?.(dt, walkAmt, phase, idleT);
+    if (glb.vrmAnim) glb.vrmAnim(dt, walkAmt, phase, idleT, () => { glb.bones?.apply(pose); applyVrmFace(); });
+    else glb.bones?.apply(pose);
     const plain = !glb.mixer && !glb.rig && !glb.vrm;
     const hop = plain ? Math.abs(Math.sin(phase)) * 0.06 * walkAmt : 0;
-    glbRoot.position.y = hop + jumpY;
-    glbRoot.rotation.z = plain ? Math.sin(phase) * 0.09 * walkAmt : 0;
+    // 뼈대를 못 찾은 모델은 이모트를 몸 전체 통통 · 기울기로 대신 보여 줘요
+    const noRig = !glb.bones;
+    glbRoot.position.y = hop + jumpY + fx.bounce * (noRig ? 1 : 0.4);
+    glbRoot.rotation.z = (plain ? Math.sin(phase) * 0.09 * walkAmt : 0) + (noRig ? fx.sway : 0);
+    glbRoot.rotation.y = noRig ? fx.spin : 0;
     glbRoot.scale.set(1 + squash * 0.35, 1 - squash * 0.45, 1 + squash * 0.35);
     blob.scale.setScalar(ringBase * (1 - Math.min(0.5, jumpY * 0.6)));
+    placeFaceGlb();
 
     if (speaking) ringT += dt;
     rings.forEach((r, i) => {
@@ -473,12 +614,16 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     for (const c of crownList) if (c.visible) c.rotation.y += dt * 0.6;
   }
 
-  function jump() {
-    if (jumpY > 0.001) return false;
-    jumpV = JUMP_V;
+  // legacy=true: 예전 방식(몸만 튀어 오름). false: 실제 y 는 room 물리가 움직이고, 여기선 늘어나는 연출만
+  function jump(legacy = false) {
+    if (legacy) {
+      if (jumpY > 0.001) return false;
+      jumpV = JUMP_V;
+    }
     squash = -0.25;
     return true;
   }
+  function land(impact = 1) { squash = Math.max(squash, 0.22 * Math.max(0.3, Math.min(1.4, impact))); }
 
   function update(dt, moving) {
     idleT += dt;
@@ -488,26 +633,21 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     if (glb) { updateGlb(dt, moving); return; }
 
     // 아장아장 걷기: 다리/팔 스윙 + 좌우 뒤뚱 + 통통 튀기
+    // (매 프레임 x·y·z 를 모두 다시 정해요: 아래 포즈 적용이 쿼터니언을 바꿔도 누적되지 않게)
     const sw = Math.sin(phase) * walkAmt;
-    parts.legs[0].rotation.x = sw * 0.75;
-    parts.legs[1].rotation.x = -sw * 0.75;
-    parts.arms[0].rotation.x = -sw * 0.8;
-    parts.arms[1].rotation.x = sw * 0.8;
-    parts.arms[0].rotation.z = -0.1 * walkAmt - Math.sin(idleT * 2) * 0.03;
-    parts.arms[1].rotation.z = 0.1 * walkAmt + Math.sin(idleT * 2) * 0.03;
-    bob.rotation.z = Math.sin(phase) * 0.09 * walkAmt;
+    parts.legs[0].rotation.set(sw * 0.75, 0, 0);
+    parts.legs[1].rotation.set(-sw * 0.75, 0, 0);
+    parts.arms[0].rotation.set(-sw * 0.8, 0, -0.1 * walkAmt - Math.sin(idleT * 2) * 0.03);
+    parts.arms[1].rotation.set(sw * 0.8, 0, 0.1 * walkAmt + Math.sin(idleT * 2) * 0.03);
+    bob.rotation.set(0, 0, Math.sin(phase) * 0.09 * walkAmt);
     parts.head.rotation.z = -Math.sin(phase) * 0.05 * walkAmt;
     const hop = Math.abs(Math.sin(phase)) * 0.06 * walkAmt;
 
-    // 점프 (통통 뛰기)
-    if (jumpY > 0 || jumpV > 0) {
-      jumpY += jumpV * dt - 0.5 * GRAVITY * dt * dt; // 정확한 포물선(프레임 속도와 무관)
-      jumpV -= GRAVITY * dt;
-      if (jumpY <= 0) { jumpY = 0; jumpV = 0; squash = 0.22; }
-    }
-    squash += (0 - squash) * Math.min(1, dt * 9);
+    // 점프 (legacy 바운스 + 찌그러짐 연출)
+    stepLegacyJump(dt);
     const breath = Math.sin(idleT * 2.2) * 0.012 * (1 - walkAmt);
-    bob.position.y = hop + jumpY;
+    bob.position.y = hop + jumpY + fx.bounce;
+    bob.rotation.z += fx.sway;
     bob.scale.set(1 + squash * 0.5, 1 - squash * 0.6 + breath, 1 + squash * 0.5);
     blob.scale.setScalar(1 - Math.min(0.5, jumpY * 0.6));
 
@@ -519,6 +659,11 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
 
     // 말하기: 입 벌림 + 펄스 링
     parts.mouth.scale.y = speaking ? 1 + Math.abs(Math.sin(idleT * 18)) * 1.4 : 1;
+
+    // 트래킹 · 이모트 · 앉기 자세
+    stepPose(pose, targetFrame(dt), dt);
+    bob.rotation.y = fx.spin;
+    applyMini();
     if (speaking) ringT += dt;
     rings.forEach((r, i) => {
       if (!speaking) { r.material.opacity *= 0.85; return; }
@@ -536,7 +681,23 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     setRole(role) { crowns.host.visible = role === 'host'; crowns.mod.visible = role === 'mod'; },
     setSpeaking(v) { speaking = !!v; },
     jump,
+    land,
     get jumpY() { return jumpY; },
+    // 트래킹 프레임 (내 카메라 또는 다른 사람이 DataChannel 로 보낸 값). null 이면 해제
+    setTracking(frame) { trackFrame = frame || null; trackAt = performance.now(); },
+    playEmote(id) { emote = emoteById(id) ? { id, t: 0 } : null; },
+    stopEmote() { emote = null; },
+    get emoteId() { return emote?.id || 0; },
+    setSeat(mode) { seat = mode === 'sit' || mode === 'lie' ? mode : null; },
+    get seat() { return seat; },
+    // 앉을 때 몸을 내리는 높이 / 누울 때 띄우는 높이
+    get sitDrop() { return glb ? (glb.bones && glb.hipsY ? glb.hipsY * 0.9 : 0) : 0.14; },
+    get lieLift() { return glb ? Math.min(0.2, glb.radius * 0.4) : 0.2; },
+    // 얼굴 카메라 평면
+    setFace(video, opts) { face.setSource(video || null, opts); face.setVisible(!!video); },
+    setFaceVisible(on) { face.setVisible(on); },
+    tickFace(frame, every) { face.tick(frame, every); },
+    get hasFace() { return face.active; },
     // 1인칭 시점의 눈높이
     get eyeHeight() { return glb ? glb.height * 0.93 : HEAD_Y + 0.05; },
     update,
@@ -546,6 +707,7 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
     dispose() {
       modelToken++;
       clearGlb();
+      face.dispose();
     },
   }));
 }
