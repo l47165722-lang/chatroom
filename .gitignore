@@ -1,0 +1,12 @@
+# AI agent/skill folders & caches
+**/.agents/
+**/.claude/
+**/.impeccable/
+**/.firebase/
+
+# Dependencies / OS / IDE
+node_modules/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
