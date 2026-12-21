@@ -11,6 +11,8 @@ const DISCONNECT_GRACE_MS = 10000;
 const CONNECT_TIMEOUT_MS = { initiator: 12000, answerer: 16000 };
 const YOUNG_PEER_MS = 3000; // 방금 만든 연결은 참여자 목록이 늦게 갱신돼도 지우지 않아요
 const RQ_SKIP_MS = 20000; // 막 연결된 상대가 보낸 오래된 재연결 요청은 무시
+const MAX_RETRIES = 6; // 도달 불가 상대에 대한 무한 시그널링 방지
+const BACKOFF_MS = [0, 4000, 8000, 16000, 30000, 30000];
 
 export class Voice {
   constructor({ db, code, uid, iceServers, onError }) {
@@ -23,6 +25,7 @@ export class Voice {
     this.micOn = false;
     this.speakerMuted = false;
     this.speaking = false;
+    this.stopped = false;
     this.stream = null;
     this.chain = Promise.resolve();
     this.unsub = null;
@@ -33,21 +36,26 @@ export class Voice {
     this.audioT = setInterval(() => this.resumeAudio(), 1500);
     this.sessions = {}; // uid -> 입장 세션 표식(joinedAt). 상대가 나갔다 오면 값이 달라져요
     this.seen = new Map(); // uid -> 처음 목록에서 본 시각
-    this.rqAt = new Map(); // uid -> 마지막 재연결 요청 시각
+    this.retryState = new Map(); // uid -> { attempts, nextAt }
+    this.rqState = new Map(); // uid -> { attempts, nextAt }
     this.early = new Map(); // 'uid|sid' -> offer 보다 먼저 도착한 ICE 후보
+    this.earlyTimers = new Map(); // 'uid|sid' -> timeout id
     this.monT = setInterval(() => this.monitor(), 1000);
-    window.voiceStats = () => this.stats().then((r) => { console.log(JSON.stringify(r, null, 2)); return r; });
+    this._statsFn = () => this.stats().then((r) => { console.log(JSON.stringify(r, null, 2)); return r; });
+    window.voiceStats = this._statsFn;
   }
 
   // 콘솔에서 voiceStats() 로 연결/재생/수신 상태를 확인할 수 있어요 (문제 진단용)
   async stats() {
     const out = { 내마이크: this.micOn, 내마이크트랙: this.stream?.getAudioTracks().map((t) => ({ enabled: t.enabled, muted: t.muted, state: t.readyState })), 스피커음소거: this.speakerMuted, 상대: {} };
-    for (const [id, p] of this.peers) {
+    for (const [id, p] of [...this.peers.entries()]) {
       const o = { 연결: p.pc.connectionState, ice: p.pc.iceConnectionState, 재생요소: !!p.audio, 일시정지: p.audio?.paused, 음소거: p.audio?.muted };
-      (await p.pc.getStats()).forEach((r) => {
-        if (r.type === 'inbound-rtp' && r.kind === 'audio') { o.받은바이트 = r.bytesReceived; o.받은소리크기 = r.audioLevel; }
-        if (r.type === 'outbound-rtp' && r.kind === 'audio') o.보낸바이트 = r.bytesSent;
-      });
+      try {
+        (await p.pc.getStats()).forEach((r) => {
+          if (r.type === 'inbound-rtp' && r.kind === 'audio') { o.받은바이트 = r.bytesReceived; o.받은소리크기 = r.audioLevel; }
+          if (r.type === 'outbound-rtp' && r.kind === 'audio') o.보낸바이트 = r.bytesSent;
+        });
+      } catch { /* 피어가 닫힌 경우 무시 */ }
       out.상대[id.slice(0, 6)] = o;
     }
     return out;
@@ -72,7 +80,9 @@ export class Voice {
 
   async init() {
     await remove(this.inbox()).catch(() => {}); // 이전 세션의 오래된 신호 정리
+    if (this.stopped) return;
     this.unsub = onChildAdded(this.inbox(), (s) => {
+      if (this.stopped) return;
       const msg = s.val();
       remove(s.ref).catch(() => {});
       this.chain = this.chain.then(() => this.handle(msg)).catch((e) => console.warn('signal', e));
@@ -80,28 +90,39 @@ export class Voice {
   }
 
   send(to, type, data, sid) {
+    if (this.stopped) return Promise.resolve();
     return push(ref(this.db, `signal/${this.code}/${to}`), { f: this.uid, t: type, d: JSON.stringify(data), s: sid })
       .catch((e) => console.warn('signal send', e.message));
   }
 
   // 참여자 목록이 바뀔 때마다 호출. sessions: {uid: joinedAt} — 값이 바뀌면 "나갔다 다시 온 사람"이라 연결을 새로 맺어요
   sync(uids, sessions = {}) {
+    if (this.stopped) return;
     this.members = new Set(uids);
     this.sessions = sessions;
     const now = performance.now();
     for (const id of uids) if (!this.seen.has(id)) this.seen.set(id, now);
-    for (const id of [...this.seen.keys()]) if (!this.members.has(id)) { this.seen.delete(id); this.rqAt.delete(id); }
+    for (const id of [...this.seen.keys()]) {
+      if (!this.members.has(id)) {
+        this.seen.delete(id);
+        this.retryState.delete(id);
+        this.rqState.delete(id);
+      }
+    }
     for (const id of uids) {
       const p = this.peers.get(id);
       if (id !== this.uid && p && sessions[id] !== undefined && p.session !== sessions[id]) {
         // 나갔다 다시 온 사람이면 새로 맺고, offer 가 목록 갱신보다 먼저 온 경우(방금 만든 연결)에는 그대로 써요
-        if (p.session !== undefined && performance.now() - p.born > YOUNG_PEER_MS) this.closePeer(id);
-        else p.session = sessions[id];
+        if (p.session !== undefined && performance.now() - p.born > YOUNG_PEER_MS) {
+          this.retryState.delete(id);
+          this.rqState.delete(id);
+          this.closePeer(id);
+        } else p.session = sessions[id];
       }
     }
     for (const id of uids) {
       if (id === this.uid || this.peers.has(id)) continue;
-      if (this.uid < id) this.createPeer(id, true);
+      if (this.uid < id && (this.retryState.get(id)?.attempts || 0) < MAX_RETRIES) this.createPeer(id, true);
     }
     for (const id of [...this.peers.keys()]) {
       const p = this.peers.get(id);
@@ -109,8 +130,9 @@ export class Voice {
     }
   }
 
-  // 1초마다 연결 상태를 점검: 죽었거나 오래 연결 안 된 상대는 새로 맺음 (처음 입장·재입장 모두 자동 복구)
+  // 1초마다 연결 상태를 점검: 죽었거나 오래 연결 안 된 상대는 백오프를 두고 새로 맺음 (무한 재시도 방지)
   monitor() {
+    if (this.stopped) return;
     const now = performance.now();
     for (const id of this.members) {
       if (id === this.uid) continue;
@@ -122,12 +144,21 @@ export class Voice {
         || ((st === 'new' || st === 'connecting') && age > (initiator ? CONNECT_TIMEOUT_MS.initiator : CONNECT_TIMEOUT_MS.answerer));
       if (!bad) continue;
       if (initiator) {
-        const retries = p ? p.retries + 1 : 0;
-        if (retries >= 4) this.warnUnreachable();
-        this.createPeer(id, true).retries = retries;
-      } else if (now - (this.rqAt.get(id) || 0) > 4000 && (p || now - (this.seen.get(id) || now) > 1500)) {
+        const rs = this.retryState.get(id) || { attempts: 0, nextAt: 0 };
+        if (rs.attempts >= MAX_RETRIES) { this.warnUnreachable(); continue; }
+        if (now < rs.nextAt) continue;
+        const attempts = rs.attempts + 1;
+        const delay = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)];
+        this.retryState.set(id, { attempts, nextAt: now + delay });
+        if (attempts >= 4) this.warnUnreachable();
+        this.createPeer(id, true).retries = attempts;
+      } else if (p || now - (this.seen.get(id) || now) > 1500) {
+        const rq = this.rqState.get(id) || { attempts: 0, nextAt: 0 };
+        if (rq.attempts >= MAX_RETRIES || now < rq.nextAt) continue;
+        const attempts = rq.attempts + 1;
+        const delay = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)] || 4000;
+        this.rqState.set(id, { attempts, nextAt: now + delay });
         // 내가 offer 를 보내는 쪽이 아니면, 상대에게 새 연결을 요청
-        this.rqAt.set(id, now);
         this.send(id, 'rq', null, 'rq');
       }
     }
@@ -158,15 +189,22 @@ export class Voice {
     };
     pc.onconnectionstatechange = () => {
       peer.stateAt = performance.now();
-      if (pc.connectionState === 'connected') { peer.retries = 0; peer.connectedAt = performance.now(); }
+      if (pc.connectionState === 'connected') {
+        peer.retries = 0;
+        peer.connectedAt = performance.now();
+        this.retryState.delete(id);
+        this.rqState.delete(id);
+      }
     };
     if (initiator) {
       (async () => {
         try {
           const offer = await pc.createOffer();
+          if (this.stopped || this.peers.get(id) !== peer) return;
           await pc.setLocalDescription(offer);
+          if (this.stopped || this.peers.get(id) !== peer) return;
           this.send(id, 'offer', pc.localDescription.toJSON(), sid);
-        } catch (e) { console.warn('offer', e); }
+        } catch (e) { if (!this.stopped) console.warn('offer', e); }
       })();
     }
     return peer;
@@ -180,7 +218,9 @@ export class Voice {
   }
 
   async handle(msg) {
-    if (!msg?.f || msg.f === this.uid) return;
+    if (this.stopped) return;
+    if (!msg || typeof msg.f !== 'string' || typeof msg.t !== 'string' || typeof msg.d !== 'string' || typeof msg.s !== 'string') return;
+    if (msg.f === this.uid) return;
     const from = msg.f;
     let data;
     try { data = JSON.parse(msg.d); } catch { return; }
@@ -193,15 +233,21 @@ export class Voice {
       const key = from + '|' + msg.s;
       peer.pending.push(...(this.early.get(key) || []));
       this.early.delete(key);
+      clearTimeout(this.earlyTimers.get(key));
+      this.earlyTimers.delete(key);
       await pc.setRemoteDescription(data);
+      if (this.stopped || this.peers.get(from) !== peer) return;
       const tr = pc.getTransceivers().find((t) => t.receiver.track?.kind === 'audio') || pc.getTransceivers()[0];
       if (tr) {
         tr.direction = 'sendrecv';
         peer.sender = tr.sender;
         if (this.track()) await tr.sender.replaceTrack(this.track());
       }
+      if (this.stopped || this.peers.get(from) !== peer) return;
       const answer = await pc.createAnswer();
+      if (this.stopped || this.peers.get(from) !== peer) return;
       await pc.setLocalDescription(answer);
+      if (this.stopped || this.peers.get(from) !== peer) return;
       this.send(from, 'answer', pc.localDescription.toJSON(), msg.s);
       await this.flush(peer);
       return;
@@ -212,6 +258,8 @@ export class Voice {
         const now = performance.now();
         if (cur && now - cur.born < 2500) return; // 방금 만든 연결이면 중복 방지
         if (cur?.pc.connectionState === 'connected' && now - cur.connectedAt < RQ_SKIP_MS) return; // 이미 연결됐는데 늦게 도착한 요청
+        const rs = this.retryState.get(from);
+        if (rs && rs.attempts >= MAX_RETRIES) return;
         this.createPeer(from, true).retries = cur?.retries || 0;
       }
       return;
@@ -223,13 +271,15 @@ export class Voice {
       const list = this.early.get(key) || [];
       if (list.length < 60) list.push(data);
       this.early.set(key, list);
-      setTimeout(() => this.early.delete(key), 20000);
+      clearTimeout(this.earlyTimers.get(key));
+      this.earlyTimers.set(key, setTimeout(() => { this.early.delete(key); this.earlyTimers.delete(key); }, 20000));
       return;
     }
     if (!peer || peer.sid !== msg.s) return; // 이전 연결의 신호는 무시
     if (msg.t === 'answer') {
       if (peer.pc.signalingState !== 'have-local-offer') return;
       await peer.pc.setRemoteDescription(data);
+      if (this.stopped || this.peers.get(from) !== peer) return;
       await this.flush(peer);
     } else if (msg.t === 'cand') {
       if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(data).catch(() => {});
@@ -255,10 +305,16 @@ export class Voice {
   async setMic(on) {
     if (on === this.micOn) return;
     if (on) {
+      if (this.stopped) return;
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('이 브라우저는 마이크를 지원하지 않아요 (HTTPS 필요)');
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      if (this.stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.stream = stream;
       this.micOn = true;
       this.startMeter();
     } else {
@@ -309,12 +365,19 @@ export class Voice {
   }
 
   stop() {
+    this.stopped = true;
     clearInterval(this.audioT);
     clearInterval(this.monT);
+    for (const t of this.earlyTimers.values()) clearTimeout(t);
+    this.earlyTimers.clear();
+    this.early.clear();
+    this.retryState.clear();
+    this.rqState.clear();
     for (const ev of ['pointerdown', 'keydown', 'touchend']) removeEventListener(ev, this.kick, true);
     this.unsub?.();
     for (const id of [...this.peers.keys()]) this.closePeer(id);
     this.setMic(false).catch(() => {});
     this.stopMeter();
+    if (window.voiceStats === this._statsFn) delete window.voiceStats;
   }
 }

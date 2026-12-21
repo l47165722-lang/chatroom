@@ -6,7 +6,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
 import {
   getDatabase, ref, set, update, remove, get, push, onValue, onChildAdded, onChildChanged,
-  onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, limitToLast, off,
+  onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, limitToLast, orderByChild, equalTo, off,
   connectDatabaseEmulator,
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js';
 import { firebaseConfig } from './firebase-config.js';
@@ -54,5 +54,5 @@ export async function emulatorLogin(name) {
 export {
   onAuthStateChanged, signOut,
   ref, set, update, remove, get, push, onValue, onChildAdded, onChildChanged, onChildRemoved,
-  onDisconnect, serverTimestamp, runTransaction, query, limitToLast, off,
+  onDisconnect, serverTimestamp, runTransaction, query, limitToLast, orderByChild, equalTo, off,
 };

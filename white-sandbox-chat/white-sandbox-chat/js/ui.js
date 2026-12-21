@@ -80,9 +80,15 @@ export function setThemeGridValue(container, id) {
 
 // ---------------------------------------------------------------- 프로필 사진 칩
 // 사진이 있으면 사진을, 없으면 아바타 컬러 + 이름 첫 글자를 보여줘요. data-uid 로 나중에 사진만 갈아끼울 수 있어요.
-const photoStore = new Map(); // uid -> dataURL
+const SAFE_PHOTO_RE = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+export const safePhotoUrl = (url) => (typeof url === 'string' && url.length <= 30000 && SAFE_PHOTO_RE.test(url) ? url : null);
+export const safeColor = (c, fallback = '#dddddd') => (typeof c === 'string' && SAFE_COLOR_RE.test(c) ? c : fallback);
+
+const photoStore = new Map(); // uid -> validated dataURL
 export function setPhoto(uid, url) {
-  if (url) photoStore.set(uid, url); else photoStore.delete(uid);
+  const safe = safePhotoUrl(url);
+  if (safe) photoStore.set(uid, safe); else photoStore.delete(uid);
   for (const el of $$(`.ph[data-uid="${CSS.escape(uid)}"]`)) paintPhoto(el, uid);
 }
 export const getPhoto = (uid) => photoStore.get(uid) || null;
@@ -93,8 +99,9 @@ function paintPhoto(el, uid) {
 }
 export function photoChip(uid, name, color, size = '') {
   const url = photoStore.get(uid);
-  const style = `background-color:${esc(color || '#ddd')};${url ? `background-image:url(&quot;${url}&quot;)` : ''}`;
-  return `<span class="ph ${size}${url ? ' has' : ''}" data-uid="${esc(uid)}" style="${style}">${esc(String(name || '?').trim().slice(0, 1))}</span>`;
+  const bg = safeColor(color);
+  const style = `background-color:${bg};${url ? `background-image:url(&quot;${url}&quot;)` : ''}`;
+  return `<span class="ph ${esc(size)}${url ? ' has' : ''}" data-uid="${esc(uid)}" style="${style}">${esc(String(name || '?').trim().slice(0, 1))}</span>`;
 }
 
 // 이미지 파일 → 정사각형 중앙 크롭 → 작은 data URL (DB 에 저장하기 좋은 크기)

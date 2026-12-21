@@ -45,6 +45,7 @@ export class Room {
     this.avatars = new Map(); // uid -> {av, label, nameEl, bubbleEl, target, ry, m, j, mic, sp}
     this.photoVer = new Map(); // uid -> 마지막으로 받은 사진 버전
     this.unsubs = [];
+    this.bansUnsub = null;
     this.ac = new AbortController();
     this.keys = new Set();
     this.dpad = new Set();
@@ -115,12 +116,15 @@ export class Room {
     try {
       await set(this.r(`members/${code}/${uid}`), this.memberData());
     } catch (e) {
+      this.voice?.stop();
       this.world.dispose();
       throw new Error('입장이 거부되었어요 (차단·잠금 상태이거나, Firebase 보안 규칙이 최신이 아닐 수 있어요)');
     }
+    if (this.destroyed) return;
     await this.armDisconnect();
     await remove(this.r(`kicks/${code}/${uid}`)).catch(() => {});
     await this.writePos(true);
+    if (this.destroyed) return;
 
     // 내 프로필 사진
     setPhoto(uid, this.profile.photo || null);
@@ -172,6 +176,7 @@ export class Room {
       if (prev && prev.hostUid !== this.meta.hostUid && this.meta.hostUid === uid) toast('방장 권한을 받았어요');
       if (prev) this.announceChanges(prev, this.meta);
       this.applyTheme();
+      this.syncModSubs();
       this.renderTop();
       this.renderPeople();
       this.renderSettings();
@@ -186,6 +191,7 @@ export class Room {
       const was = !!prev[uid], now = !!this.mods[uid];
       if (!was && now) toast('모더레이터로 임명되었어요');
       if (was && !now) setTimeout(() => { if (!this.leaving && !this.isHost && !this.mods[uid]) toast('모더레이터 권한이 해제되었어요'); }, 500);
+      this.syncModSubs();
       this.refreshRoles();
       this.renderTop();
       this.renderPeople();
@@ -251,11 +257,13 @@ export class Room {
     this.listen(bRef, 'changed', onBlock);
     this.listen(bRef, 'removed', (s) => this.world.setBlock(s.key, null));
 
-    this.listen(this.r(`bans/${code}`), 'value', (s) => {
-      this.bans = s.val() || {};
-      if (this.bans[uid]) { this.kicked = 'ban'; this.exit('차단되어 퇴장했어요'); return; }
-      this.renderSettings();
+    // 본인 차단 여부만 구독 (전체 차단 목록은 방장·모더레이터만 syncModSubs 에서 구독)
+    this.listen(this.r(`bans/${code}/${uid}`), 'value', (s) => {
+      if (!s.exists()) return;
+      this.kicked = 'ban';
+      this.exit('차단되어 퇴장했어요');
     });
+    this.syncModSubs();
 
     this.listen(this.r(`kicks/${code}/${uid}`), 'value', (s) => {
       if (!s.exists()) return;
@@ -289,8 +297,23 @@ export class Room {
     this.rejoin();
   }
 
+  syncModSubs() {
+    if (this.leaving || this.destroyed) return;
+    if (this.canMod && !this.bansUnsub) {
+      this.bansUnsub = onValue(this.r(`bans/${this.code}`), (s) => {
+        this.bans = s.val() || {};
+        this.renderSettings();
+      }, (e) => { if (!this.leaving) console.warn('bans listen error', e.message); });
+    } else if (!this.canMod && this.bansUnsub) {
+      this.bansUnsub();
+      this.bansUnsub = null;
+      this.bans = {};
+    }
+  }
+
   async rejoin() {
     try {
+      this.joinedAt = null;
       await set(this.r(`members/${this.code}/${this.uid}`), this.memberData());
       await this.armDisconnect();
       await this.writePos(true);
@@ -352,14 +375,13 @@ export class Room {
     label.className = 'label';
     label.innerHTML = '<div class="bubbles"></div><div class="nametag"></div>';
     $('#labels').append(label);
-    const a = { av, m, label, nameEl: label.querySelector('.nametag'), bubbleBox: label.querySelector('.bubbles'), target: null, ry: 0, mic: false, sp: false, name: m.name, color: m.color };
+    const a = { av, m: false, label, nameEl: label.querySelector('.nametag'), bubbleBox: label.querySelector('.bubbles'), target: null, ry: 0, mic: false, sp: false, name: m.name, color: m.color };
     this.avatars.set(id, a);
     this.renderNametag(id);
   }
 
   refreshAvatar(id, m) {
     const a = this.avatars.get(id);
-    a.m = a.m || false;
     const changed = a.name !== m.name || a.color !== m.color;
     a.name = m.name;
     a.color = m.color;
@@ -1113,7 +1135,7 @@ export class Room {
       moved = Math.hypot(me.x - ox, me.z - oz);
       if (!this.fp) {
         const want = Math.atan2(dir.x, dir.z);
-        me.ry += angleDiff(want, me.ry) * Math.min(1, dt * 12);
+        me.ry = angleDiff(me.ry + angleDiff(want, me.ry) * Math.min(1, dt * 12), 0);
       }
       if (this.clickTarget && moved < step * 0.2) {
         this.clickTarget.stuck += dt;
@@ -1125,7 +1147,7 @@ export class Room {
       const { forward } = this.cam.basis();
       const face = Math.atan2(forward.x, forward.z);
       const dd = angleDiff(face, me.ry);
-      if (Math.abs(dd) > 0.01) { me.ry += dd * Math.min(1, dt * 14); this.posDirty = true; }
+      if (Math.abs(dd) > 0.01) { me.ry = angleDiff(me.ry + dd * Math.min(1, dt * 14), 0); this.posDirty = true; }
     }
     const moving = moved > 0.0005;
     if (moving !== me.moving) { me.moving = moving; this.posDirty = true; }
@@ -1212,6 +1234,8 @@ export class Room {
     const wasHost = this.isHost, wasMod = !!this.mods[uid];
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
+    this.bansUnsub?.();
+    this.bansUnsub = null;
     try {
       const u = { [`members/${code}/${uid}`]: null, [`pos/${code}/${uid}`]: null };
       if (!unloading) {
@@ -1256,6 +1280,8 @@ export class Room {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     this.unsubs.forEach((u) => u());
+    this.bansUnsub?.();
+    this.bansUnsub = null;
     this.ac.abort();
     this.voice?.stop();
     this.cam?.dispose();
@@ -1275,7 +1301,8 @@ export class Room {
 
 // 밝은 아바타 색은 글자로 읽기 어려우므로 진하게
 function shadeText(hex) {
-  const c = new THREE.Color(hex);
+  const safe = typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#999999';
+  const c = new THREE.Color(safe);
   const hsl = {};
   c.getHSL(hsl);
   c.setHSL(hsl.h, Math.min(1, hsl.s * 0.9 + 0.1), Math.min(hsl.l, 0.42));

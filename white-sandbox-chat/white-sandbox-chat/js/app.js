@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import {
   auth, db, isConfigured, useEmulator, loginWithGoogle, emulatorLogin, onAuthStateChanged, signOut,
-  ref, get, set, onValue, off, runTransaction, serverTimestamp, update,
+  ref, get, set, onValue, runTransaction, serverTimestamp, update, query, orderByChild, equalTo,
 } from './firebase.js';
-import { $, $$, esc, toast, showModal, loading, showScreen, renderChoices, renderThemeGrid, bindRange, icon, setPhoto, photoChip, imageToAvatarData } from './ui.js';
+import { $, $$, esc, toast, showModal, loading, showScreen, renderChoices, renderThemeGrid, bindRange, icon, setPhoto, photoChip, imageToAvatarData, safePhotoUrl, safeColor } from './ui.js';
 import { createAvatar, AVATAR_COLORS, EAR_TYPES, ACC_TYPES, DEFAULT_PROFILE } from './avatar.js';
 import { createWorld, THEMES, normalizeTheme } from './world.js';
 import { AVATAR_MODELS, avatarModel, avatarUrl, probeFile, disposeObject } from './assets.js';
@@ -16,7 +16,9 @@ const state = {
   user: null,
   profile: null,
   room: null,
+  joining: false,
   lobbyUnsubs: [],
+  roomWatchers: new Map(),
   lobbyData: { rooms: {}, members: {}, bans: {} },
 };
 
@@ -182,9 +184,10 @@ $('#meChip').onclick = () => openProfile(false);
 // 프로필 사진: 가운데를 정사각형으로 잘라 작게 줄여서 저장해요
 function paintPhotoPreview() {
   const el = $('#photoPreview');
-  el.classList.toggle('has', !!draft?.photo);
-  el.style.backgroundImage = draft?.photo ? `url("${draft.photo}")` : '';
-  el.style.backgroundColor = draft?.color || '#ddd';
+  const photo = safePhotoUrl(draft?.photo);
+  el.classList.toggle('has', !!photo);
+  el.style.backgroundImage = photo ? `url("${photo}")` : '';
+  el.style.backgroundColor = safeColor(draft?.color);
   el.textContent = ($('#nickInput').value || draft?.nickname || '?').trim().slice(0, 1);
 }
 $('#photoInput').onchange = async (e) => {
@@ -307,18 +310,37 @@ function startPreview() {
 function startLobby() {
   stopLobby();
   const d = state.lobbyData;
-  const watch = (path, key) => {
-    const r = ref(db, path);
-    onValue(r, (s) => { d[key] = s.val() || {}; renderRooms(); }, (e) => console.warn(path, e.message));
-    state.lobbyUnsubs.push(() => off(r));
-  };
-  watch('rooms', 'rooms');
-  watch('members', 'members');
-  watch('bans', 'bans');
+  const uid = state.user?.uid;
+  const q = query(ref(db, 'rooms'), orderByChild('isPrivate'), equalTo(false));
+  const unsub = onValue(q, (s) => {
+    d.rooms = s.val() || {};
+    const liveCodes = new Set(Object.keys(d.rooms).filter((c) => /^\d{4}$/.test(c)));
+    for (const [code, stop] of state.roomWatchers) {
+      if (!liveCodes.has(code)) {
+        stop();
+        state.roomWatchers.delete(code);
+        delete d.members[code];
+        delete d.bans[code];
+      }
+    }
+    for (const code of liveCodes) {
+      if (state.roomWatchers.has(code)) continue;
+      const mRef = ref(db, `members/${code}`);
+      const bRef = uid ? ref(db, `bans/${code}/${uid}`) : null;
+      const u1 = onValue(mRef, (ms) => { d.members[code] = ms.val() || {}; renderRooms(); }, (e) => console.warn('members', code, e.message));
+      const u2 = bRef ? onValue(bRef, (bs) => { d.bans[code] = bs.exists(); renderRooms(); }, (e) => console.warn('bans', code, e.message)) : () => {};
+      state.roomWatchers.set(code, () => { u1(); u2(); });
+    }
+    renderRooms();
+  }, (e) => console.warn('rooms', e.message));
+  state.lobbyUnsubs.push(unsub);
 }
 function stopLobby() {
   state.lobbyUnsubs.forEach((f) => f());
   state.lobbyUnsubs = [];
+  for (const stop of state.roomWatchers.values()) stop();
+  state.roomWatchers.clear();
+  state.lobbyData = { rooms: {}, members: {}, bans: {} };
 }
 
 function renderRooms() {
@@ -327,7 +349,8 @@ function renderRooms() {
   const list = $('#roomList');
   const now = Date.now();
   const items = Object.entries(rooms)
-    .map(([code, r]) => ({ code, ...r, count: Object.keys(members[code] || {}).length, banned: !!bans[code]?.[uid] }))
+    .filter(([code]) => /^\d{4}$/.test(code) && code in members)
+    .map(([code, r]) => ({ code, ...r, count: Object.keys(members[code] || {}).length, banned: !!bans[code] }))
     .filter((r) => {
       // 아무도 없는 방은 정리 (1분 이상 지난 경우)
       if (r.count === 0) {
@@ -428,7 +451,9 @@ $('#createForm').onsubmit = async (e) => {
 
 // ================= 방 입장 / 퇴장 =================
 async function joinRoom(code) {
+  if (state.joining) return;
   if (!state.profile) { openProfile(true); return; }
+  state.joining = true;
   loading(true);
   try {
     const [rs, bs, ms] = await Promise.all([
@@ -444,11 +469,13 @@ async function joinRoom(code) {
   } catch (e) {
     toast(e.message, 'err');
   } finally {
+    state.joining = false;
     loading(false);
   }
 }
 
 async function enterRoom(code) {
+  await leaveRoomQuietly();
   stopLobby();
   showScreen('roomScreen');
   const room = new Room({

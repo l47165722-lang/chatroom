@@ -5,6 +5,10 @@ import fs from 'node:fs';
 
 const SRC = process.argv[2];
 const OUT = process.argv[3];
+if (!SRC || !OUT) {
+  console.error('Usage: node build-rig.mjs <input.glb> <output.glb>');
+  process.exit(1);
+}
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
 const doc = await io.read(SRC);
 const root = doc.getRoot();
