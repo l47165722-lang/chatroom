@@ -42,7 +42,11 @@ const num = (v, a, b, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? M
 const int = (v, a, b) => (Number.isInteger(v) && v >= a && v <= b ? v : 0);
 
 // 방을 지울 때 함께 정리할 경로 (참여자가 없을 때만 규칙이 허용해요)
-const SIDE_KEYS = ['chat', 'chatRate', 'blocks', 'bans', 'kicks', 'signal', 'mods', 'pos', 'screen'];
+const SIDE_KEYS = ['chat', 'chatRate', 'blocks', 'bans', 'kicks', 'signal', 'mods', 'pos', 'screen', 'seats', 'left'];
+// 방 번호: 공개방은 숫자 4자리, 비공개방은 추측하기 어려운 영문 소문자 · 숫자 8자리
+export const ROOM_CODE_RE = /^([0-9]{4}|[a-z0-9]{8})$/;
+const LISTEN = { value: onValue, added: onChildAdded, changed: onChildChanged, removed: onChildRemoved };
+const isDenied = (e) => /permission/i.test(e?.message || '');
 export function emptyRoomPaths(code) {
   const p = { [`rooms/${code}`]: null };
   for (const k of SIDE_KEYS) p[`${k}/${code}`] = null;
@@ -70,6 +74,8 @@ export class Room {
     this.avatars = new Map(); // uid -> {av, label, nameEl, bubbleBox, target, ry, m, j, mic, sp, cam, seat, eq, rq}
     this.photoVer = new Map(); // uid -> 마지막으로 받은 사진 버전
     this.unsubs = [];
+    this.lost = new Set(); // 서버가 취소한 구독
+    this.chatSeen = new Set(); // 이미 보여 준 채팅 (구독을 되살릴 때 중복 방지)
     this.bansUnsub = null;
     this.ac = new AbortController();
     this.keys = new Set();
@@ -105,9 +111,38 @@ export class Room {
 
   r(path) { return path ? ref(this.db, path) : ref(this.db); }
   listen(q, type, cb) {
-    const fn = { value: onValue, added: onChildAdded, changed: onChildChanged, removed: onChildRemoved }[type];
-    const unsub = fn(q, cb, (e) => { if (!this.leaving) console.warn('listen error', e.message); });
-    this.unsubs.push(unsub);
+    const l = { q, type, cb, retry: 0 };
+    l.unsub = LISTEN[type](q, (s) => { l.retry = 0; cb(s); }, (e) => this.onListenLost(l, e));
+    this.unsubs.push(() => l.unsub());
+    return l;
+  }
+  // 연결이 끊기면 참여자 기록이 지워지고, 돌아온 순간에는 아직 참여자가 아니라서 서버가 구독을 취소해요.
+  // 취소된 구독을 모아 뒀다가 다시 참여자로 등록된 뒤에 되살려요
+  onListenLost(l, e) {
+    if (this.leaving || this.destroyed) return;
+    console.warn('listen lost', e.message);
+    this.lost.add(l);
+    clearTimeout(this.relistenT);
+    this.relistenT = setTimeout(() => this.relisten(), 1500);
+  }
+  relisten() {
+    clearTimeout(this.relistenT);
+    if (this.leaving || this.destroyed || (!this.lost.size && !this.screen?.lost)) return;
+    if (this.rejoinP) { this.relistenT = setTimeout(() => this.relisten(), 500); return; } // 등록이 끝난 뒤에
+    const lost = [...this.lost];
+    this.lost.clear();
+    for (const l of lost) {
+      if (++l.retry > 5) continue;
+      l.unsub = LISTEN[l.type](l.q, (s) => { l.retry = 0; l.cb(s); }, (e) => this.onListenLost(l, e));
+    }
+    if (lost.includes(this.blockL)) this.dropGoneBlocks();
+    if (this.screen?.lost) this.screen.subscribe();
+  }
+  // 끊긴 사이에 다른 사람이 지운 블록을 내 화면에서도 지워요
+  async dropGoneBlocks() {
+    const s = await get(this.r(`blocks/${this.code}`)).catch(() => null);
+    if (!s || this.leaving || this.destroyed) return;
+    for (const k of [...this.world.blocks.keys()]) if (!s.hasChild(k)) this.world.setBlock(k, null);
   }
 
   // ---------------------------------------------------------------- 권한
@@ -169,16 +204,10 @@ export class Room {
     });
     await this.voice.init();
 
-    // 참여자 등록 (보안 규칙이 차단·잠금 여부를 최종 확인)
-    try {
-      await set(this.r(`members/${code}/${uid}`), this.memberData());
-    } catch (e) {
-      this.voice?.stop();
-      this.mixer?.close();
-      this.world.dispose();
-      throw new Error('입장이 거부되었어요 (차단·잠금 상태이거나, Firebase 보안 규칙이 최신이 아닐 수 있어요)');
-    }
-    if (this.destroyed) return;
+    // 참여자 등록 (보안 규칙이 차단·잠금·정원을 최종 확인)
+    if (this.destroyed || this.leaving) return;
+    await this.register();
+    if (this.destroyed || this.leaving) { this.selfCleanup(false); return; } // 등록하는 사이에 나갔으면 흔적을 지워요
     await this.armDisconnect();
     await remove(this.r(`kicks/${code}/${uid}`)).catch(() => {});
     await this.writePos(true);
@@ -202,7 +231,7 @@ export class Room {
     // 화면 공유
     this.screen = new ScreenShare({
       db: this.db, code, uid, scene: this.world.scene, camera: this.world.camera, voice: this.voice,
-      getName: () => this.profile.nickname,
+      getName: () => this.members[this.uid]?.name || this.profile.nickname,
       canBypassLock: () => this.canMod,
       isLocked: () => !!this.meta?.shareLocked,
       onChange: () => this.renderPeople(),
@@ -222,18 +251,60 @@ export class Room {
 
   memberData() {
     const p = this.profile;
-    const d = { name: p.nickname, color: p.color, ears: p.ears, acc: p.acc, model: p.model || 'mini', joinedAt: this.joinedAt || serverTimestamp() };
+    const d = { name: p.nickname, color: p.color, ears: p.ears, acc: p.acc, model: p.model || 'mini', joinedAt: this.joinedAt || serverTimestamp(), seat: this.seat };
     if (p.photo) d.pv = p.pv || 1;
     if (isSharedId(p.model) && (p.mf === 'glb' || p.mf === 'vrm')) d.mf = p.mf;
     if (this.status) d.st = this.status;
     return d;
   }
 
-  async armDisconnect() {
+  // 자리(seats)를 하나 잡으면서 참여자로 등록해요. 자리 번호는 최대 인원보다 작아야 해서 서버가 정원을 지켜 줘요.
+  async register() {
     const { code, uid } = this;
-    await onDisconnect(this.r(`members/${code}/${uid}`)).remove();
-    await onDisconnect(this.r(`pos/${code}/${uid}`)).remove();
+    const max = this.meta.maxUsers;
+    const all = Array.from({ length: max }, (_, i) => String(i));
+    let members = null, seats = {};
+    try {
+      const [m, s] = await Promise.all([get(this.r(`members/${code}`)), get(this.r(`seats/${code}`))]);
+      members = m.val() || {};
+      seats = s.val() || {};
+    } catch (e) { if (!isDenied(e)) throw e; } // 공개방에서 비공개로 바뀐 4자리 방은 목록을 볼 수 없어요
+    if (members?.[uid]) { this.seat = members[uid].seat; return; } // 이미 등록돼 있어요 (재연결)
+    // 등록 직후 새로고침 · 끊김이 나도 내 흔적이 남지 않게 끊김 예약을 먼저 걸어요 (등록 후 armDisconnect 가 마저 채워요)
+    await onDisconnect(this.r('')).update({ [`members/${code}/${uid}`]: null, [`pos/${code}/${uid}`]: null });
+    let tries = [];
+    if (members) {
+      const free = all.filter((i) => !(seats[i] && members[seats[i]]?.seat === i));
+      if (!free.length || Object.keys(members).length >= max) { this.disarmDisconnect(); throw new Error('방이 가득 찼어요'); }
+      // 아무도 없던 방에 들어가면 지난 대화를 비워요 (방장 본인은 그대로 이어서 볼 수 있어요)
+      const wipe = !Object.keys(members).length && this.meta.hostUid !== uid;
+      tries = free.slice(0, 4).map((i) => [i, wipe]);
+    } else tries = [['0', true], ...all.map((i) => [i, false])];
+    for (const [i, wipe] of tries) {
+      this.seat = i;
+      this.joinedAt = null;
+      const u = { [`seats/${code}/${i}`]: uid, [`members/${code}/${uid}`]: this.memberData() };
+      if (wipe) u[`chat/${code}`] = null;
+      try { await update(this.r(''), u); return; } catch (e) { if (!isDenied(e)) throw e; } // 그 사이 자리를 뺏겼으면 다음 자리
+    }
+    this.disarmDisconnect();
+    throw new Error('입장이 거부되었어요 (차단·잠금 상태이거나 방이 가득 찼어요)');
   }
+
+  // 나갈 때 함께 지울 내 흔적. left 는 '방금까지 있던 사람' 표시라 잠긴 방에도 1분 안에는 돌아올 수 있어요
+  goneUpdate() {
+    const { code, uid } = this;
+    const u = { [`members/${code}/${uid}`]: null, [`pos/${code}/${uid}`]: null, [`left/${code}/last`]: serverTimestamp(), [`left/${code}/u/${uid}`]: serverTimestamp() };
+    if (this.seat != null) u[`seats/${code}/${this.seat}`] = null;
+    return u;
+  }
+  async armDisconnect() {
+    // 끊김 예약은 규칙이 경로를 하나씩 검사해서 좌석은 함께 못 지워요. 주인 없는 좌석은 다음 사람이 이어받아요 (register)
+    const u = this.goneUpdate();
+    delete u[`seats/${this.code}/${this.seat}`];
+    await onDisconnect(this.r('')).update(u);
+  }
+  disarmDisconnect() { onDisconnect(this.r('')).cancel().catch(() => {}); }
 
   // ---------------------------------------------------------------- 구독
   subscribe() {
@@ -335,7 +406,11 @@ export class Room {
     this.listen(posRef, 'added', onPos);
     this.listen(posRef, 'changed', onPos);
 
-    this.listen(query(this.r(`chat/${code}`), limitToLast(CHAT_HISTORY)), 'added', (s) => this.onChat(s.val()));
+    this.listen(query(this.r(`chat/${code}`), limitToLast(CHAT_HISTORY)), 'added', (s) => {
+      if (this.chatSeen.has(s.key)) return;
+      this.chatSeen.add(s.key);
+      this.onChat(s.val());
+    });
 
     const bRef = this.r(`blocks/${code}`);
     const onBlock = (s) => {
@@ -344,7 +419,7 @@ export class Room {
     };
     this.listen(bRef, 'added', onBlock);
     this.listen(bRef, 'changed', onBlock);
-    this.listen(bRef, 'removed', (s) => this.world.setBlock(s.key, null));
+    this.blockL = this.listen(bRef, 'removed', (s) => this.world.setBlock(s.key, null));
 
     // 본인 차단 여부만 구독 (전체 차단 목록은 방장·모더레이터만 syncModSubs 에서 구독)
     this.listen(this.r(`bans/${code}/${uid}`), 'value', (s) => {
@@ -401,15 +476,26 @@ export class Room {
     }
   }
 
-  async rejoin() {
-    try {
-      this.joinedAt = null;
-      await set(this.r(`members/${this.code}/${this.uid}`), this.memberData());
-      await this.armDisconnect();
-      await this.writePos(true);
-      this.wasDisconnected = false;
-    } catch {
-      if (!this.leaving) this.exit('연결이 끊겨 방에서 나왔어요');
+  rejoin() {
+    // 연결 복구와 '내가 목록에서 사라짐' 이 동시에 와도 한 번만 처리해요
+    this.rejoinP ||= this.doRejoin().finally(() => { this.rejoinP = null; this.relisten(); });
+    return this.rejoinP;
+  }
+  async doRejoin() {
+    for (let n = 0; ; n++) {
+      try {
+        await this.register();
+        if (this.leaving) { this.selfCleanup(false); return; }
+        await this.armDisconnect();
+        await this.writePos(true);
+        this.wasDisconnected = false;
+        return;
+      } catch {
+        if (this.leaving) return;
+        if (n >= 2) { this.exit('연결이 끊겨 방에서 나왔어요'); return; }
+        await new Promise((r) => setTimeout(r, 1000));
+        if (this.leaving) return;
+      }
     }
   }
 
@@ -516,6 +602,10 @@ export class Room {
   renderNametag(id) {
     const a = this.avatars.get(id);
     if (!a) return;
+    // 위치는 초당 10번 오지만 이름표는 바뀐 게 있을 때만 다시 그려요 (사진 교체는 setPhoto 가 직접 해요)
+    const sig = [a.name, a.color, a.st, a.mic, a.sp, id === this.uid ? this.videoOn : a.cam, this.roleOf(id)].join('|');
+    if (a.tagSig === sig) return;
+    a.tagSig = sig;
     const mic = a.mic ? `<span class="mic ${a.sp ? 'speaking' : ''}">${icon('mic', 'sm')}</span>` : '';
     const cam = (id === this.uid ? this.videoOn : a.cam) ? `<span class="cam">${icon('video', 'sm')}</span>` : '';
     const st = a.st ? `<span class="stat">${esc(a.st)}</span>` : '';
@@ -635,7 +725,7 @@ export class Room {
     try {
       // 서버 규칙이 chatRate 의 시간 간격을 한 번 더 확인해요 (도배 방지)
       await update(this.r(''), {
-        [`chat/${this.code}/${key}`]: { uid: this.uid, name: this.profile.nickname, text, ts: serverTimestamp() },
+        [`chat/${this.code}/${key}`]: { uid: this.uid, name: this.members[this.uid]?.name || this.profile.nickname, text, ts: serverTimestamp() },
         [`chatRate/${this.code}/${this.uid}`]: serverTimestamp(),
       });
     } catch (e) {
@@ -652,6 +742,7 @@ export class Room {
     const u = {
       [`members/${c}/${target}`]: null,
       [`pos/${c}/${target}`]: null,
+      [`left/${c}/u/${target}`]: null, // 잠긴 방에 바로 돌아오지 못하게
       [`kicks/${c}/${target}`]: { by: this.uid, ban: !!ban, ts: serverTimestamp() },
     };
     if (ban) u[`bans/${c}/${target}`] = { name, by: this.uid, ts: serverTimestamp() };
@@ -687,7 +778,7 @@ export class Room {
     try { await remove(this.r(`bans/${this.code}/${target}`)); toast('차단을 해제했어요'); } catch (e) { toast('실패: ' + e.message, 'err'); }
   }
   async setRoom(patch) {
-    try { await update(this.r(`rooms/${this.code}`), patch); } catch (e) { toast('실패: ' + e.message, 'err'); this.renderSettings(); }
+    try { await update(this.r(`rooms/${this.code}`), patch); return true; } catch (e) { toast('실패: ' + e.message, 'err'); this.renderSettings(); return false; }
   }
   async closeRoom() {
     if (!this.isHost) return;
@@ -1138,6 +1229,7 @@ export class Room {
     addEventListener('blur', () => { this.keys.clear(); this.dpad.clear(); }, sig);
     addEventListener('resize', () => this.world.resize(), sig);
     addEventListener('pagehide', () => { this.leave(null, true); }, sig);
+    addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); }, sig); // 뒤로 가기로 되살아난 화면은 새로 입장
 
     // 채팅은 한 번 보내면 입력창에서 빠져나와요 → 바로 걸어 다닐 수 있고, 다시 치려면 Enter
     $('#chatForm').addEventListener('submit', (e) => {
@@ -1272,13 +1364,13 @@ export class Room {
     const saveTitle = () => {
       const v = $('#sTitle').value.trim();
       if (!v) { toast('방 제목을 입력해 주세요', 'err'); return; }
-      if (v !== this.meta.title) this.setRoom({ title: v.slice(0, 30) }).then(() => toast('방 제목을 바꿨어요'));
+      if (v !== this.meta.title) this.setRoom({ title: v.slice(0, 30) }).then((ok) => { if (ok) toast('방 제목을 바꿨어요'); });
     };
     $('#sTitleSave').onclick = saveTitle;
     $('#sTitle').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveTitle(); } };
     const saveDesc = () => {
       const v = $('#sDesc').value.trim().slice(0, 60);
-      if (v !== (this.meta.desc || '')) this.setRoom({ desc: v }).then(() => toast('방 소개를 바꿨어요'));
+      if (v !== (this.meta.desc || '')) this.setRoom({ desc: v }).then((ok) => { if (ok) toast('방 소개를 바꿨어요'); });
     };
     $('#sDescSave').onclick = saveDesc;
     $('#sDesc').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveDesc(); } };
@@ -1645,6 +1737,7 @@ export class Room {
   }
 
   markSpeaking(id, sp, mic) {
+    if ($('#peoplePop').hidden) return; // 열 때 renderPeople 이 새로 그려요
     const li = $(`#peopleList li[data-uid="${CSS.escape(id)}"]`);
     if (!li) return;
     li.classList.toggle('speaking', !!sp);
@@ -1972,26 +2065,25 @@ export class Room {
     this.bansUnsub?.();
     this.bansUnsub = null;
     try {
-      const u = { [`members/${code}/${uid}`]: null, [`pos/${code}/${uid}`]: null, [`chatRate/${code}/${uid}`]: null };
+      const u = this.goneUpdate();
       if (sharing) u[`screen/${code}`] = null;
-      if (!unloading) {
-        if (wasMod) u[`mods/${code}/${uid}`] = null;
-        if (wasHost && others.length) {
-          const nextMod = forceClose ? null : others.find(([id]) => this.mods[id]);
-          if (nextMod) { // 모더레이터가 있으면 방은 계속돼요: 가장 먼저 들어온 모더레이터가 방장
-            u[`rooms/${code}/hostUid`] = nextMod[0];
-            u[`rooms/${code}/hostName`] = nextMod[1].name;
-            u[`mods/${code}/${nextMod[0]}`] = null;
-          } else { // 모더레이터가 없으면 방 폐쇄
-            u[`rooms/${code}`] = null;
-          }
-        }
+      if (unloading) { await update(this.r(''), u); return; } // 방은 남겨 둬요: 새로고침이면 곧 돌아와요
+      if (wasMod) u[`mods/${code}/${uid}`] = null;
+      let done = false;
+      if (!others.length) {
+        // 마지막 사람: 방과 남은 데이터를 한 번에 지워요
+        done = await update(this.r(''), { ...emptyRoomPaths(code), [`members/${code}/${uid}`]: null }).then(() => true, () => false);
+      } else if (wasHost) {
+        const nextMod = forceClose ? null : others.find(([id]) => this.mods[id]);
+        if (nextMod) { // 모더레이터가 있으면 방은 계속돼요: 가장 먼저 들어온 모더레이터가 방장
+          u[`rooms/${code}/hostUid`] = nextMod[0];
+          u[`rooms/${code}/hostName`] = nextMod[1].name;
+          u[`mods/${code}/${nextMod[0]}`] = null;
+        } else u[`rooms/${code}`] = null; // 모더레이터가 없으면 방 폐쇄
       }
-      await update(this.r(''), u);
-      onDisconnect(this.r(`members/${code}/${uid}`)).cancel();
-      onDisconnect(this.r(`pos/${code}/${uid}`)).cancel();
-      if (!others.length) await update(this.r(''), emptyRoomPaths(code)).catch(() => {});
-    } catch (e) { console.warn('leave', e.message); }
+      if (!done) await update(this.r(''), u);
+      this.disarmDisconnect();
+    } catch (e) { console.warn('leave', e.message); if (!unloading) await this.selfCleanup(false); }
     if (unloading) return;
     this.destroy();
     this.onExit?.(reason);
@@ -2002,19 +2094,23 @@ export class Room {
     if (this.leaving) return;
     this.leaving = true;
     this.destroy();
-    if (cleanup) this.selfCleanup();
+    this.selfCleanup(cleanup);
     this.onExit?.(reason);
   }
-  async selfCleanup() {
-    const { code, uid, db } = this;
-    await update(ref(db), { [`members/${code}/${uid}`]: null, [`pos/${code}/${uid}`]: null, [`mods/${code}/${uid}`]: null }).catch(() => {});
-    await purgeRoomData(db, code); // 마지막으로 나가는 사람의 정리만 규칙을 통과해요
+  async selfCleanup(purge = true) {
+    const { code, uid, db, seat } = this;
+    this.disarmDisconnect();
+    const paths = [`members/${code}/${uid}`, `pos/${code}/${uid}`, `mods/${code}/${uid}`];
+    await update(ref(db), Object.fromEntries(paths.map((p) => [p, null]))).catch(() => {});
+    if (seat != null) await remove(ref(db, `seats/${code}/${seat}`)).catch(() => {});
+    if (purge) await purgeRoomData(db, code); // 마지막으로 나가는 사람의 정리만 규칙을 통과해요
   }
 
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
+    clearTimeout(this.relistenT);
     this.unsubs.forEach((u) => u());
     this.bansUnsub?.();
     this.bansUnsub = null;

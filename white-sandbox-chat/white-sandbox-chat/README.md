@@ -39,11 +39,13 @@ white-sandbox-chat/            (폴더 · 저장소 이름은 그대로 유지)
 │   ├── blocktools.js       # 블록 실행 취소 · JSON 내보내기/불러오기 검증 · 슬롯
 │   ├── prefs-ui.js         # 설정 창 (오디오·비디오 / 트래킹 / 그래픽 / 프리셋)
 │   ├── report.js           # 신고하기
+│   ├── admin.js            # 관리자 신고함
 │   ├── settings.js         # localStorage 설정 (카메라 · AV · 볼륨 · 숨김 · 트래킹 · 그래픽 · 슬롯)
 │   ├── camera.js           # 3인칭 추적 카메라 + 1인칭
 │   ├── library.js / library-ui.js  # 내 3D 파일 보관함(IndexedDB) + 모달
 │   ├── assets.js / rig-static.js   # 에셋 카탈로그 · 로더 · 간이 리그
 │   └── ui.js               # XSS 방지 도우미(esc · safePhotoUrl · safeColor) · 토스트 · 모달 등
+├── privacy.html            # 개인정보처리방침 (문의처 · 시행일 확인 후 사용)
 ├── database.rules.json     # ★ Realtime Database 보안 규칙
 ├── storage.rules           # ★ Firebase Storage 보안 규칙 (공유 아바타)
 ├── firebase.json           # Hosting(보안 헤더 · CSP) / 규칙 / 에뮬레이터 설정
@@ -73,7 +75,7 @@ firebase deploy --only hosting,database          # 기본
 firebase deploy --only hosting,database,storage  # 공유 아바타(Firebase Storage)까지
 ```
 
-> ⚠️ **이번 업데이트에서 규칙이 바뀌었습니다.** 채팅은 새 `chatRate` 경로(도배 방지)를 함께 써야 저장되므로,
+> ⚠️ **이번 업데이트에서 규칙이 바뀌었습니다.** 입장할 때 좌석(`seats`)을 함께 써야 하므로,
 > **앱과 `database.rules.json` 을 함께 배포**하세요. (규칙만 먼저 올리면 예전 클라이언트의 채팅이, 앱만 먼저 올리면 새 기능이 `permission_denied` 로 거부돼요.)
 
 규칙이 보장하는 것 (모든 노드는 `$other: false` 로 정해진 필드만 허용):
@@ -81,15 +83,17 @@ firebase deploy --only hosting,database,storage  # 공유 아바타(Firebase Sto
 | 대상 | 규칙 |
 |---|---|
 | 프로필 `users/{uid}` | 본인만. 닉네임 2~12자, 색·귀·장식·`model` 형식, `mf`(공유 아바타 형식 glb\|vrm), 사진 30KB data URL |
-| 방 `rooms/{code}` | 4자리 번호. 제목·인원·비공개는 방장, 소개·테마·입장/채팅/블록/**화면 공유 잠금(`shareLocked`)** 은 방장+모더레이터 |
-| 입장 `members/{code}/{uid}` | 본인만, 차단·잠금 확인. `st`(상태 배지 1~16자), `mf` |
+| 방 `rooms/{code}` | 공개방은 숫자 4자리, 비공개방은 영문 소문자·숫자 8자리로만 만들 수 있어요. 빈 방은 마지막 사람이 나가고 60초가 지나야 남이 지울 수 있어요. 제목·인원·비공개는 방장, 소개·테마·입장/채팅/블록/**화면 공유 잠금(`shareLocked`)** 은 방장+모더레이터 |
+| 입장 `members/{code}/{uid}` | 본인만, 차단·잠금·정원 확인. 이름은 프로필 닉네임과 같아야 하고, 아무도 없던 방에는 옛 채팅을 비워야 들어갈 수 있어요(방장 제외). `st`(상태 배지 1~16자), `mf` |
+| 좌석 `seats/{code}/{0~15}` | 정원을 서버가 지키는 장치. `maxUsers` 보다 작은 번호만, 한 사람이 하나만 |
+| 퇴장 기록 `left/{code}` | `last`(마지막 퇴장) · `u/{uid}`(내 퇴장). 잠긴 방도 1분 안에는 돌아올 수 있어요. 강퇴되면 지워져요 |
 | 위치 `pos/{code}/{uid}` | 본인만. `x,z` ±20, **`y` 0~12**, `cam`(bool), `e`(이모트 0~6), `eq`·`rq`(0~1000 정수), `s`(1 앉기·2 눕기), `rx`(리액션 1~6) |
-| 채팅 `chat/{code}` | 참여자만, 1~200자, 수정·삭제 불가, 잠금 시 방장·모더레이터만. **같은 쓰기에서 `chatRate/{code}/{uid}` = 서버 시각, 직전과 0.7초 이상 간격**일 때만 저장 |
+| 채팅 `chat/{code}` | 참여자만, 1~200자, 수정·삭제 불가, 잠금 시 방장·모더레이터만. 이름은 참여자 이름과 같아야 해요. **같은 쓰기에서 `chatRate/{code}/{uid}` = 서버 시각, 직전과 0.7초 이상 간격**일 때만 저장 |
 | 화면 공유 `screen/{code}` | `{uid,name,ts}` 한 명만. 본인 uid 로만 시작, 잠금 시 방장·모더레이터만. 끝내기: 본인 · 방장 · 모더레이터 · (공유자가 나간 경우) 누구나 |
-| 신고 `reports/{id}` | **쓰기만**(읽기는 콘솔의 관리자). 그 방 참여자만, 사유 4종, 200자. `reportRate/{uid}` 로 **30초에 1번** |
+| 신고 `reports/{id}` | 쓰기는 참여자, **읽기·삭제는 `admins/{uid}` = true 인 관리자만**. 그 방 참여자만, 사유 4종, 200자. `reportRate/{uid}` 로 **30초에 1번** |
 | 블록 `blocks/{code}` | 28×28 · 4층 키 형식, 색 형식, 블록 잠금 반영 |
 | 강퇴 · 차단 · 모더레이터 · 위임 · 시그널링 | 기존과 동일 (서버 규칙으로 강제) |
-| 빈 방 정리 | 참여자가 0명이면 `chat · chatRate · blocks · bans · kicks · signal · mods · pos · screen` 모두 삭제 가능 |
+| 빈 방 정리 | 참여자가 0명이면 `chat · chatRate · blocks · bans · kicks · signal · mods · pos · screen · seats · left` 를 방과 함께 삭제 가능 |
 
 `storage.rules`: 로그인 사용자만 읽기, 본인 폴더 `avatars/{uid}/s-xxxxxxxx.glb|vrm` 에만 **새로**(덮어쓰기 불가) 30MB 이하 · `model/gltf-binary` 로 쓰기.
 
@@ -204,12 +208,23 @@ firebase deploy --only storage                     # (선택) 공유 아바타 �
 
 ---
 
+## 8-1. 운영
+
+- **신고함**: Firebase 콘솔 → Realtime Database 에서 `admins/{내 uid}` 를 `true` 로 추가하면 로비에 '신고함' 버튼이 생겨요. (uid 는 Authentication 목록에서 확인)
+- **App Check** (봇의 DB 남용 차단): ① 콘솔 → App Check → 웹 앱을 reCAPTCHA Enterprise 로 등록 ② 사이트 키를 `js/firebase-config.js` 의 `APP_CHECK_SITE_KEY` 에 넣고 배포
+  ③ 며칠간 통계를 보고 정상 요청이 '확인됨' 으로 잡히면 Realtime Database · Storage 에 **시행(Enforce)**. 키를 배포하기 전에 시행하면 모두 접속이 막혀요.
+
+---
+
 ## 9. 데이터 구조 (Realtime Database)
 
 ```
 users/{uid}                 { nickname, color, ears, acc, model, mf?, photo?, pv?, updatedAt }
 rooms/{code}                { title, desc?, theme, maxUsers, locked, chatLocked?, buildLocked?, shareLocked?, isPrivate, hostUid, hostName, createdAt }
-members/{code}/{uid}        { name, color, ears, acc, model, mf?, pv?, st?, joinedAt }      ← onDisconnect 자동 삭제
+members/{code}/{uid}        { name, color, ears, acc, model, mf?, pv?, st?, joinedAt, seat }      ← onDisconnect 자동 삭제
+seats/{code}/{0~15}         uid (정원 확인용 좌석)
+left/{code}                 { last, u: { uid: 시각 } }                       ← 퇴장 시각
+admins/{uid}                true (콘솔에서만 지정)
 pos/{code}/{uid}            { x, z, r, m, j, mic, sp, y, cam?, e?, eq?, s?, rx?, rq? }
 chat/{code}/{pushId}        { uid, name, text, ts }
 chatRate/{code}/{uid}       서버 시각 (도배 방지)
@@ -218,7 +233,7 @@ blocks/{code}/{ix_iy_iz}    { c, u }
 bans/{code}/{uid}           { name, by, ts }
 kicks/{code}/{uid}          { by, ban, ts }
 signal/{code}/{to}/{pushId} { f, t, d, s }                                   ← WebRTC offer/answer/ICE
-reports/{pushId}            { by, target, name, room, reason, text?, ts }    ← 쓰기 전용
+reports/{pushId}            { by, target, name, room, reason, text?, ts }    ← 참여자는 쓰기만
 reportRate/{uid}            서버 시각 (신고 30초 제한)
 ```
 
@@ -235,7 +250,8 @@ reportRate/{uid}            서버 시각 (신고 30초 제한)
 | P2P 메시 | 인원이 늘면 업로드가 (인원-1)배로 늘어요. 대규모 방은 SFU(LiveKit 등) 가 필요해요 |
 | TURN | 직접 운영 · 계약이 필요해요. 없으면 일부 네트워크 조합에서 음성 · 영상 연결이 안 돼요 |
 | 공유 저장소 | Firebase Storage 는 Blaze 요금제, R2 는 presign 함수 운영이 필요해요. 공유된 파일은 로그인한 누구나 받을 수 있으니 저작권이 있는 모델은 올리지 마세요 |
-| 최대 인원 | RTDB 규칙은 자식 수를 셀 수 없어서 인원 초과는 클라이언트에서 확인해요 |
+| 빈 비공개방 | 모두 탭을 닫아 버린 비공개방은 만든 사람이 다시 접속하거나 누가 그 번호로 들어올 때 정리돼요. 그 전에도 옛 채팅은 새로 온 사람에게 보이지 않아요 |
+| 공개 → 비공개 전환 | 번호가 4자리 그대로라 추측될 수 있어요. 꼭 비공개여야 하면 비공개방으로 새로 만드세요 |
 | 내 맵(.glb) | 나에게만 보이고 소품 충돌 없이 평평하게 걸어요 |
 
 ## 11. 문제 해결

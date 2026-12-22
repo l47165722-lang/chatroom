@@ -14,6 +14,10 @@ export const firebaseConfig = {
   measurementId: 'G-6DX2HZ4S9W',
 };
 
+// App Check (봇 · 외부 스크립트의 DB 남용 차단): Firebase 콘솔 > App Check 에서 웹 앱을 reCAPTCHA Enterprise 로 등록하고 '사이트 키'를 넣으세요.
+// (사이트 키는 공개돼도 괜찮아요. 비워 두면 꺼져 있어요. 설정 순서는 README 'App Check' 참고)
+export const APP_CHECK_SITE_KEY = '';
+
 // WebRTC 연결용 ICE 서버. STUN만으로도 대부분 연결되지만,
 // 회사망·일부 모바일 데이터·대칭형 NAT 처럼 막힌 네트워크까지 연결하려면 TURN 서버가 필요해요. (README 'TURN 서버' 참고)
 // ⚠️ TURN 아이디/비밀번호를 이 파일에 직접 적지 마세요. 저장소가 공개라 누구나 가져다 쓸 수 있어요.

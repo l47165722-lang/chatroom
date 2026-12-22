@@ -79,6 +79,7 @@ export function initPrefs(room, signal) {
     const m = new MicPipeline({ deviceId: room.av.micId, gate: room.av.gate, gateOn: room.av.gateOn });
     try {
       await m.start();
+      if ($('#prefsModal').hidden || testMic) { m.stop(); return; } // 권한을 묻는 동안 창을 닫았으면 바로 꺼요
       testMic = m;
       testT = setTimeout(stopTest, 15000);
       renderAV();
@@ -101,6 +102,8 @@ export function initPrefs(room, signal) {
     $('#pCamState').textContent = '카메라 켜는 중…';
     try {
       const s = await room.camera.acquire('preview', room.av.camId);
+      // 권한을 묻는 동안 창을 닫았으면 카메라를 켜 두지 않아요
+      if (!s || $('#prefsModal').hidden || room.destroyed) { room.camera.release('preview'); $('#pCamState').textContent = '미리보기 꺼짐'; return; }
       previewOn = true;
       const v = $('#pCamPreview');
       v.srcObject = s;

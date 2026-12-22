@@ -237,6 +237,7 @@ export class Voice {
         this.retryState.delete(id);
         this.rqState.delete(id);
         this.tuned.forEach((_, k) => { if (k.startsWith(id + '|')) this.tuned.delete(k); }); // 새 연결이면 화질 설정 다시 적용
+        if (this.local[2]) this.tuneScreen(id); // 공유 중에 들어온 사람에게도 화질 제한을 적용
       }
     };
     if (initiator) {
@@ -440,8 +441,9 @@ export class Voice {
     if (video) video.contentHint = 'detail';
     this.replaceSlot(2);
     this.replaceSlot(3);
-    if (video) for (const id of this.peers.keys()) this.tune(id, 'scr', { maxBitrate: 1_500_000, maxFramerate: 15, scale: 1, active: true });
+    if (video) for (const id of this.peers.keys()) this.tuneScreen(id);
   }
+  tuneScreen(id) { this.tune(id, 'scr', { maxBitrate: 1_500_000, maxFramerate: 15, scale: 1, active: true }); }
 
   // 적응형 화질: 인원 수 · 거리 · 화면 안 보임 여부에 따라 상대별 카메라 인코딩을 바꿔요
   tune(id, slot, { maxBitrate, maxFramerate, scale = 1, active = true }) {

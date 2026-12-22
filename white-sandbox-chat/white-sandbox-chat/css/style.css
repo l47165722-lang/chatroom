@@ -562,3 +562,9 @@ label.btn.locked { opacity: .45; pointer-events: none; }
   .theme-grid { gap: 6px; }
 }
 @keyframes sheet-up { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.tiny a { color: inherit; text-underline-offset: 3px; }
+/* 관리자 신고함: 긴 내용은 줄바꿈 */
+#adminList { max-height: 60vh; }
+#adminList li { align-items: flex-start; }
+#adminList .nm { display: block; white-space: normal; overflow-wrap: anywhere; font-weight: 500; }

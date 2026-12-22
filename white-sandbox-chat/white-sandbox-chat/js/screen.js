@@ -41,8 +41,14 @@ export class ScreenShare {
     const s = buildScreen();
     this.obj = s;
     scene.add(s.group);
-    this.unsub = onValue(ref(db, `screen/${code}`), (snap) => this.onState(snap.val()), () => {});
+    this.subscribe();
     this.bindUI();
+  }
+
+  // 연결이 끊겨 서버가 구독을 취소하면 lost 로 표시하고, 방이 재입장 뒤 다시 불러 줘요
+  subscribe() {
+    this.lost = false;
+    this.unsub = onValue(ref(this.db, `screen/${this.code}`), (snap) => this.onState(snap.val()), () => { this.lost = true; });
   }
 
   get sharing() { return !!this.local; }

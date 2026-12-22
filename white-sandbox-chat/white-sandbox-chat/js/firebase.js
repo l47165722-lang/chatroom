@@ -2,14 +2,14 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult,
-  onAuthStateChanged, signOut, connectAuthEmulator, signInWithCredential,
+  onAuthStateChanged, signOut, connectAuthEmulator, signInWithCredential, reauthenticateWithPopup, deleteUser,
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
 import {
   getDatabase, ref, set, update, remove, get, push, onValue, onChildAdded, onChildChanged,
   onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, limitToLast, orderByChild, equalTo, off,
   connectDatabaseEmulator,
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js';
-import { firebaseConfig } from './firebase-config.js';
+import { firebaseConfig, APP_CHECK_SITE_KEY } from './firebase-config.js';
 
 export const isConfigured = !String(firebaseConfig.apiKey).startsWith('YOUR_');
 
@@ -21,6 +21,17 @@ const config = useEmulator
   : firebaseConfig;
 
 export const app = initializeApp(config);
+// App Check: 사이트 키를 넣으면 켜져요. 다른 Firebase 기능보다 먼저 시작해야 해요
+let appCheck = null, appCheckLib = null;
+if (APP_CHECK_SITE_KEY && !useEmulator) {
+  try {
+    appCheckLib = await import('https://www.gstatic.com/firebasejs/13.5.1/firebase-app-check.js');
+    appCheck = appCheckLib.initializeAppCheck(app, { provider: new appCheckLib.ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY), isTokenAutoRefreshEnabled: true });
+  } catch (e) { console.warn('[app-check]', e?.message || e); }
+}
+export async function appCheckToken() {
+  try { return appCheck ? (await appCheckLib.getToken(appCheck)).token : null; } catch { return null; }
+}
 export const auth = getAuth(app);
 export const db = getDatabase(app);
 if (useEmulator) {
@@ -44,6 +55,11 @@ export async function loginWithGoogle() {
 }
 getRedirectResult(auth).catch(() => {});
 
+// 계정 삭제처럼 중요한 작업 전에 본인 확인 (에뮬레이터는 방금 로그인한 상태라 생략)
+export async function reauthenticate(user) {
+  if (!useEmulator) await reauthenticateWithPopup(user, provider);
+}
+
 // 에뮬레이터 전용 테스트 로그인 (가짜 구글 계정)
 export async function emulatorLogin(name) {
   if (!useEmulator) throw new Error('emulator only');
@@ -52,7 +68,7 @@ export async function emulatorLogin(name) {
 }
 
 export {
-  onAuthStateChanged, signOut,
+  onAuthStateChanged, signOut, deleteUser,
   ref, set, update, remove, get, push, onValue, onChildAdded, onChildChanged, onChildRemoved,
   onDisconnect, serverTimestamp, runTransaction, query, limitToLast, orderByChild, equalTo, off,
 };

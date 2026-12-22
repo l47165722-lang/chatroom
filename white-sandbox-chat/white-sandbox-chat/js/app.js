@@ -2,22 +2,26 @@
 import * as THREE from 'three';
 import {
   auth, db, isConfigured, useEmulator, loginWithGoogle, emulatorLogin, onAuthStateChanged, signOut,
-  ref, get, set, onValue, runTransaction, serverTimestamp, update, query, orderByChild, equalTo,
+  ref, get, set, onValue, serverTimestamp, update, remove, query, orderByChild, equalTo, reauthenticate, deleteUser,
 } from './firebase.js';
 import { $, $$, esc, toast, showModal, loading, showScreen, renderChoices, renderThemeGrid, bindRange, icon, setPhoto, photoChip, imageToAvatarData, safePhotoUrl, safeColor } from './ui.js';
 import { createAvatar, AVATAR_COLORS, EAR_TYPES, ACC_TYPES, DEFAULT_PROFILE } from './avatar.js';
 import { createWorld, THEMES, normalizeTheme } from './world.js';
 import { AVATAR_MODELS, avatarModel, avatarUrl, probeFile, disposeObject } from './assets.js';
-import { Room, emptyRoomPaths } from './room.js';
+import { Room, emptyRoomPaths, ROOM_CODE_RE } from './room.js';
 import { listFiles, isCustomId, bus as libBus } from './library.js';
 import { initLibraryUI, openLibrary } from './library-ui.js';
-import { isSharedId, uploadShared, sharedFor, localIdFor, sharingAvailable, deleteShared } from './storage.js';
+import { isSharedId, uploadShared, sharedFor, localIdFor, sharingAvailable, deleteShared, deleteAllShared } from './storage.js';
+import { initAdmin } from './admin.js';
 
 const state = {
   user: null,
   profile: null,
   room: null,
   joining: false,
+  profileError: false, // 프로필을 '못 불러온' 상태 (없는 것과 구분해요)
+  pendingRoom: null, // 프로필을 만든 뒤 이어서 들어갈 방 (초대 링크)
+  emptySince: new Map(), // 로비에서 본 빈 방 -> 처음 비어 보인 시각
   lobbyUnsubs: [],
   roomWatchers: new Map(),
   lobbyData: { rooms: {}, members: {}, bans: {} },
@@ -92,6 +96,9 @@ function stopHero() { hero?.stop(); hero = null; }
 onAuthStateChanged(auth, async (user) => {
   state.user = user;
   if (!user) {
+    state.profile = null; state.profileError = false; state.pendingRoom = null;
+    if (!$('#profileModal').hidden) closeProfile();
+    initAdmin(null);
     await leaveRoomQuietly();
     stopLobby();
     showScreen('loginScreen');
@@ -100,25 +107,51 @@ onAuthStateChanged(auth, async (user) => {
   }
   stopHero();
   loading(true);
-  try {
-    const snap = await get(ref(db, `users/${user.uid}`));
-    state.profile = snap.exists() ? { ...DEFAULT_PROFILE, ...snap.val() } : null;
-  } catch (e) {
-    console.error(e);
-    toast('프로필을 불러오지 못했어요: ' + e.message, 'err');
-  }
+  await loadProfile(user);
   loading(false);
+  if (state.user !== user) return;
   showScreen('lobbyScreen');
   startLobby();
-  if (!state.profile || !validNick(state.profile.nickname)) {
-    openProfile(true);
-  } else {
-    renderMe();
-    // 공유 링크(?room=1234)로 들어온 경우 바로 입장
-    const qRoom = new URLSearchParams(location.search).get('room');
-    if (qRoom && /^\d{4}$/.test(qRoom)) joinRoom(qRoom);
-  }
+  renderMe();
+  initAdmin(user.uid);
+  sweepMyRooms();
+  // 공유 링크(?room=1234)로 들어온 경우 바로 입장 (프로필이 없으면 만든 다음 이어서)
+  const qRoom = (new URLSearchParams(location.search).get('room') || '').toLowerCase();
+  if (ROOM_CODE_RE.test(qRoom)) joinRoom(qRoom);
+  else ensureProfile();
 });
+
+async function loadProfile(user = state.user) {
+  for (let n = 0; n < 3; n++) {
+    try {
+      const snap = await get(ref(db, `users/${user.uid}`));
+      if (state.user !== user) return;
+      const p = snap.exists() ? { ...DEFAULT_PROFILE, ...snap.val() } : null;
+      state.profile = p && validNick(p.nickname) ? p : null;
+      state.profileError = false;
+      return;
+    } catch (e) {
+      console.error(e);
+      if (n < 2) await new Promise((r) => setTimeout(r, 800 * (n + 1)));
+    }
+  }
+  state.profile = null;
+  state.profileError = true;
+}
+// 프로필이 있어야 하는 동작 앞에서 호출. 못 불러온 상태에서는 새로 만들게 하지 않아요 (기존 프로필을 덮어쓰지 않게)
+async function ensureProfile() {
+  if (state.profile) return true;
+  if (state.profileError) {
+    loading(true);
+    await loadProfile();
+    loading(false);
+    if (state.profileError) { toast('프로필을 불러오지 못했어요 · 연결을 확인하고 다시 시도해 주세요', 'err'); return false; }
+    renderMe();
+    if (state.profile) return true;
+  }
+  if (state.user) openProfile(true);
+  return false;
+}
 
 $('#logoutBtn').onclick = () => signOut(auth);
 
@@ -212,6 +245,7 @@ function openProfile(required = false) {
   if (!draft.nickname && state.user?.displayName) draft.nickname = state.user.displayName.slice(0, 12);
   $('#profileTitle').textContent = required ? '프로필 만들기' : '프로필';
   $('#profileCancel').hidden = required;
+  $('#accountDelete').hidden = required;
   $('#nickInput').value = draft.nickname;
   $('#profileError').hidden = true;
   paintPhotoPreview();
@@ -227,7 +261,23 @@ function closeProfile() {
   preview?.stop();
   preview = null;
 }
-$('#meChip').onclick = () => openProfile(false);
+$('#meChip').onclick = async () => { if (await ensureProfile()) openProfile(false); };
+
+// 계정 삭제: 다시 로그인으로 본인 확인 → 공유 아바타 · 프로필 · 로그인 계정 순서로 지워요
+$('#accountDelete').onclick = async () => {
+  if (!confirm('계정을 삭제할까요?\n프로필, 사진, 공유한 아바타가 지워지고 되돌릴 수 없어요.')) return;
+  const user = state.user;
+  try {
+    await reauthenticate(user);
+    loading(true);
+    closeProfile();
+    await leaveRoomQuietly();
+    const filesOk = await deleteAllShared(user.uid);
+    await remove(ref(db, `users/${user.uid}`));
+    await deleteUser(user);
+    toast(filesOk ? '계정을 삭제했어요' : '계정을 삭제했어요 · 공유 아바타 파일은 지우지 못했어요. 운영자에게 알려 주세요', filesOk ? '' : 'err');
+  } catch (e) { toast('계정을 삭제하지 못했어요: ' + authErrorText(e), 'err'); } finally { loading(false); }
+};
 
 // 프로필 사진: 가운데를 정사각형으로 잘라 작게 줄여서 저장해요
 function paintPhotoPreview() {
@@ -264,6 +314,9 @@ $('#profileForm').onsubmit = async (e) => {
     state.room?.updateMyProfile(state.profile);
     closeProfile();
     toast('프로필을 저장했어요');
+    const invited = state.pendingRoom;
+    state.pendingRoom = null;
+    if (invited && !state.room) joinRoom(invited);
   } catch (err) {
     $('#profileError').textContent = '저장 실패: ' + err.message + (/permission/i.test(err.message) ? ' (database.rules.json 최신 규칙을 게시했는지 확인해 주세요)' : '');
     $('#profileError').hidden = false;
@@ -271,13 +324,17 @@ $('#profileForm').onsubmit = async (e) => {
 };
 
 const PACK_COLORS = { KayKit: ['#f1d9a8'], Kenney: ['#c5e6d6'], Quaternius: ['#d3d8f0'], '내 파일': ['#16150f'] };
+let gridSeq = 0;
 async function renderModelGrid() {
+  const my = ++gridSeq;
   const grid = $('#modelGrid');
-  grid.innerHTML = '';
   let mine = [];
   try { mine = (await listFiles('avatar')).map((f) => ({ id: f.id, label: f.name, pack: '내 파일', custom: true })); } catch { /* 저장소를 못 쓰는 환경이면 내 파일은 건너뛰어요 */ }
-  if (!draft) return;
-  for (const m of [...AVATAR_MODELS, ...mine]) {
+  // 파일이 실제로 들어 있는 캐릭터만 보여 줘요 (public/models/avatars/ 에 넣으면 자동으로 나타나요)
+  const has = await Promise.all(AVATAR_MODELS.map((m) => !m.file || probeFile(avatarUrl(m))));
+  if (my !== gridSeq || !draft) return;
+  grid.innerHTML = '';
+  for (const m of [...AVATAR_MODELS.filter((_, i) => has[i]), ...mine]) {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.id = m.id;
@@ -291,8 +348,6 @@ async function renderModelGrid() {
       preview?.update();
     };
     grid.append(b);
-    // 파일이 아직 없는 에셋은 흐리게 표시 (선택해도 미니미로 자동 대체)
-    if (m.file) probeFile(avatarUrl(m)).then((ok) => { if (!ok) { b.classList.add('missing'); b.title = '파일이 없어요 (public/models/avatars/ 에 넣어 주세요) · 미니미로 대체돼요'; } });
   }
   $('#miniOptions').hidden = (draft.model || 'mini') !== 'mini';
 }
@@ -363,13 +418,14 @@ function startLobby() {
   const q = query(ref(db, 'rooms'), orderByChild('isPrivate'), equalTo(false));
   const unsub = onValue(q, (s) => {
     d.rooms = s.val() || {};
-    const liveCodes = new Set(Object.keys(d.rooms).filter((c) => /^\d{4}$/.test(c)));
+    const liveCodes = new Set(Object.keys(d.rooms).filter((c) => ROOM_CODE_RE.test(c)));
     for (const [code, stop] of state.roomWatchers) {
       if (!liveCodes.has(code)) {
         stop();
         state.roomWatchers.delete(code);
         delete d.members[code];
         delete d.bans[code];
+        state.emptySince.delete(code);
       }
     }
     for (const code of liveCodes) {
@@ -383,12 +439,15 @@ function startLobby() {
     renderRooms();
   }, (e) => console.warn('rooms', e.message));
   state.lobbyUnsubs.push(unsub);
+  const sweep = setInterval(sweepEmptyRooms, 15000);
+  state.lobbyUnsubs.push(() => clearInterval(sweep));
 }
 function stopLobby() {
   state.lobbyUnsubs.forEach((f) => f());
   state.lobbyUnsubs = [];
   for (const stop of state.roomWatchers.values()) stop();
   state.roomWatchers.clear();
+  state.emptySince.clear();
   state.lobbyData = { rooms: {}, members: {}, bans: {} };
 }
 
@@ -398,14 +457,15 @@ function renderRooms() {
   const list = $('#roomList');
   const now = Date.now();
   const items = Object.entries(rooms)
-    .filter(([code]) => /^\d{4}$/.test(code) && code in members)
+    .filter(([code]) => ROOM_CODE_RE.test(code) && code in members)
     .map(([code, r]) => ({ code, ...r, count: Object.keys(members[code] || {}).length, banned: !!bans[code] }))
     .filter((r) => {
-      // 아무도 없는 방은 정리 (1분 이상 지난 경우)
+      // 빈 방은 목록에서 숨기고, 1분 넘게 계속 비어 있을 때만 정리해요 (새로고침한 사람이 돌아올 시간)
       if (r.count === 0) {
-        if (now - (r.createdAt || 0) > 60000) cleanupRoom(r.code);
+        if (!state.emptySince.has(r.code)) state.emptySince.set(r.code, now);
         return false;
       }
+      state.emptySince.delete(r.code);
       return !r.isPrivate;
     })
     .sort((a, b) => b.count - a.count || (b.createdAt || 0) - (a.createdAt || 0));
@@ -437,27 +497,53 @@ function renderRooms() {
   }
 }
 
+// 내가 만든 비공개방은 로비 목록에 안 보여서 아무도 정리해 주지 못해요 → 다음에 로비에 왔을 때 10분 넘게 빈 방이면 지워요
+const MINE_KEY = 'whiteSandbox.myRooms.v1';
+const myRooms = () => { try { const a = JSON.parse(localStorage.getItem(MINE_KEY) || '[]'); return Array.isArray(a) ? a.filter((c) => ROOM_CODE_RE.test(c)) : []; } catch { return []; } };
+const saveMyRooms = (a) => { try { localStorage.setItem(MINE_KEY, JSON.stringify(a.slice(-20))); } catch { /* 저장 불가 */ } };
+async function sweepMyRooms() {
+  const uid = state.user?.uid;
+  for (const code of myRooms()) {
+    try {
+      const r = (await get(ref(db, `rooms/${code}`))).val();
+      let done = !r || r.hostUid !== uid;
+      if (!done && !(await get(ref(db, `members/${code}`))).exists()) {
+        const last = (await get(ref(db, `left/${code}/last`))).val() || r.createdAt || 0;
+        if (Date.now() - last > 10 * 60000) done = await cleanupRoom(code);
+      }
+      if (done) saveMyRooms(myRooms().filter((c) => c !== code));
+    } catch { /* 다음에 다시 */ }
+  }
+}
+
+function sweepEmptyRooms() {
+  const now = Date.now();
+  for (const [code, since] of state.emptySince) {
+    if (now - since < 70000) continue;
+    state.emptySince.set(code, now); // 거절되면 1분 뒤에 다시
+    cleanupRoom(code);
+  }
+}
 const cleaning = new Set();
 async function cleanupRoom(code) {
-  if (cleaning.has(code)) return;
+  if (cleaning.has(code)) return false;
   cleaning.add(code);
-  try { await update(ref(db), emptyRoomPaths(code)); } catch { /* 다른 사람이 들어왔거나 이미 정리됨 */ }
-  cleaning.delete(code);
+  try { await update(ref(db), emptyRoomPaths(code)); return true; } catch { return false; /* 다른 사람이 들어왔거나 이미 정리됨 */ } finally { cleaning.delete(code); }
 }
 
 // 방 번호로 입장
 $('#codeForm').onsubmit = (e) => {
   e.preventDefault();
-  const code = $('#codeInput').value.trim();
-  if (!/^\d{4}$/.test(code)) { toast('4자리 숫자 방 번호를 입력해 주세요', 'err'); return; }
+  const code = $('#codeInput').value.trim().toLowerCase();
+  if (!ROOM_CODE_RE.test(code)) { toast('방 번호를 확인해 주세요 (공개방 숫자 4자리 · 비공개방 8자리)', 'err'); return; }
   joinRoom(code);
 };
-$('#codeInput').oninput = (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); };
+$('#codeInput').oninput = (e) => { e.target.value = e.target.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8); };
 
 // ================= 방 만들기 =================
 let newTheme = 'white';
-$('#openCreate').onclick = () => {
-  if (!state.profile) { openProfile(true); return; }
+$('#openCreate').onclick = async () => {
+  if (!(await ensureProfile())) return;
   $('#cTitle').value = `${state.profile.nickname}의 챗룸`;
   $('#cPrivate').checked = false;
   $('#cMax').value = 8; $('#cMaxLabel').textContent = '8';
@@ -469,6 +555,15 @@ $('#openCreate').onclick = () => {
 const paintCMax = () => $('#cMax').dispatchEvent(new Event('input'));
 bindRange($('#cMax'), (v) => { $('#cMaxLabel').textContent = v; });
 $$('[data-close]').forEach((b) => { b.onclick = () => { b.closest('.modal').hidden = true; }; });
+
+// 비공개방 번호: 헷갈리는 글자(0 · 1 · i · l · o)를 뺀 8자리
+const CODE_ABC = 'abcdefghjkmnpqrstuvwxyz23456789';
+function newRoomCode(priv) {
+  if (!priv) return String(Math.floor(1000 + Math.random() * 9000));
+  let s = '';
+  while (s.length < 8) for (const b of crypto.getRandomValues(new Uint8Array(16))) if (b < 248 && s.length < 8) s += CODE_ABC[b % 31];
+  return s;
+}
 
 $('#createForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -483,11 +578,15 @@ $('#createForm').onsubmit = async (e) => {
   try {
     let code = null;
     for (let i = 0; i < 15 && !code; i++) {
-      const c = String(Math.floor(1000 + Math.random() * 9000));
-      const res = await runTransaction(ref(db, `rooms/${c}`), (cur) => (cur === null ? room : undefined), { applyLocally: false });
-      if (res.committed) code = c;
+      const c = newRoomCode(room.isPrivate);
+      if ((await get(ref(db, `rooms/${c}`))).exists()) continue;
+      // 예전에 같은 번호를 쓰던 방의 찌꺼기(차단 목록 · 블록 등)도 함께 비워요
+      try { await update(ref(db), { ...emptyRoomPaths(c), [`rooms/${c}`]: room }); code = c; } catch (err) {
+        if (!(await get(ref(db, `rooms/${c}`))).exists()) throw err; // 번호가 겹친 게 아니면 진짜 오류
+      }
     }
     if (!code) throw new Error('빈 방 번호를 찾지 못했어요. 다시 시도해 주세요.');
+    if (room.isPrivate) saveMyRooms([...myRooms(), code]);
     showModal('createModal', false);
     await enterRoom(code);
   } catch (err) {
@@ -501,19 +600,32 @@ $('#createForm').onsubmit = async (e) => {
 // ================= 방 입장 / 퇴장 =================
 async function joinRoom(code) {
   if (state.joining) return;
-  if (!state.profile) { openProfile(true); return; }
+  if (!state.profile) {
+    state.pendingRoom = code;
+    if (!(await ensureProfile()) || state.joining) return; // 프로필을 저장하면 이어서 들어가요
+    state.pendingRoom = null;
+  }
   state.joining = true;
   loading(true);
   try {
-    const [rs, bs, ms] = await Promise.all([
-      get(ref(db, `rooms/${code}`)), get(ref(db, `bans/${code}/${state.user.uid}`)), get(ref(db, `members/${code}`)),
+    const uid = state.user.uid;
+    const quiet = (p) => get(ref(db, p)).catch(() => null); // 볼 권한이 없으면 null
+    const [rs, bs, ms0, ticket] = await Promise.all([
+      get(ref(db, `rooms/${code}`)), get(ref(db, `bans/${code}/${uid}`)), quiet(`members/${code}`), quiet(`left/${code}/u/${uid}`),
     ]);
+    let ms = ms0;
     if (!rs.exists()) throw new Error(`#${code} 방을 찾을 수 없어요`);
-    const r = rs.val();
+    const r = rs.val(), host = r.hostUid === uid;
     if (bs.exists()) throw new Error('방장에 의해 차단된 방이라 입장할 수 없어요');
-    const isMember = ms.hasChild(state.user.uid);
-    if (r.locked && r.hostUid !== state.user.uid && !isMember) throw new Error('방장이 입장을 제한(잠금)한 방이에요');
-    if (ms.size >= r.maxUsers && !isMember) throw new Error(`방이 가득 찼어요 (${ms.size}/${r.maxUsers})`);
+    // 내가 이미 들어가 있음: 방금 새로고침한 흔적이면 곧 사라지고, 계속 남아 있으면 다른 기기 · 탭이에요
+    for (let n = 0; ms?.hasChild(uid) && n < 8; n++) { await new Promise((ok) => setTimeout(ok, 600)); ms = await quiet(`members/${code}`); }
+    if (ms?.hasChild(uid)) throw new Error('이미 다른 기기나 탭에서 이 방에 들어가 있어요 · 그쪽에서 나간 뒤 다시 시도해 주세요');
+    if (r.locked && !host && !ticket?.exists() && !(await quiet(`left/${code}/u/${uid}`))?.exists()) throw new Error('방장이 입장을 제한(잠금)한 방이에요');
+    if (ms && ms.size >= r.maxUsers) throw new Error(`방이 가득 찼어요 (${ms.size}/${r.maxUsers})`);
+    if (ms && !ms.size && !host) { // 오래 비어 있던 방은 끝난 방으로 보고 정리해요
+      const last = (await quiet(`left/${code}/last`))?.val() || r.createdAt || 0;
+      if (Date.now() - last > 10 * 60000 && await cleanupRoom(code)) throw new Error(`#${code} 방은 이미 끝났어요`);
+    }
     await enterRoom(code);
   } catch (e) {
     toast(e.message, 'err');

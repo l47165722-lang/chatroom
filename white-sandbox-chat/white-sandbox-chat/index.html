@@ -82,6 +82,7 @@
       <input id="emuName" placeholder="테스트 계정 이름" value="tester1">
       <button class="btn" id="emuBtn" type="button">에뮬레이터 로그인</button>
     </div>
+    <p class="tiny muted">시작하면 <a href="privacy.html" target="_blank" rel="noopener">개인정보처리방침</a>에 동의하는 것으로 봐요.</p>
     <p class="error" id="loginError" hidden></p>
     <p class="tiny muted" id="configWarn" hidden>js/firebase-config.js 에 Firebase 설정을 먼저 입력해 주세요.</p>
   </div>
@@ -92,6 +93,7 @@
   <header class="lobby-top">
     <div class="brand"><span class="brand-mark"><svg class="i"><use href="#i-cube"/></svg></span>챗룸</div>
     <div class="sp"></div>
+    <button class="btn ghost small" id="adminBtn" type="button" hidden><svg class="i sm"><use href="#i-flag"/></svg>신고함</button>
     <button class="btn ghost small" id="lobbyFiles" type="button"><svg class="i sm"><use href="#i-folder"/></svg>내 3D 파일</button>
     <button class="me-chip" id="meChip" type="button" title="프로필 수정"><span id="meAvatar"></span><span id="meName">-</span></button>
     <button class="ibtn" id="logoutBtn" type="button" title="로그아웃"><svg class="i"><use href="#i-logout"/></svg></button>
@@ -104,7 +106,7 @@
     <div class="lobby-actions">
       <form class="code-join" id="codeForm">
         <label for="codeInput" class="mono-label">방 번호</label>
-        <input id="codeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="0000" autocomplete="off">
+        <input id="codeInput" pattern="[0-9]{4}|[a-zA-Z0-9]{8}" maxlength="8" placeholder="0000" title="공개방 숫자 4자리 · 비공개방 8자리" autocomplete="off" autocapitalize="none" spellcheck="false">
         <button class="btn" type="submit">입장</button>
       </form>
       <button class="btn primary" id="openCreate" type="button"><svg class="i sm"><use href="#i-plus"/></svg>새 방 만들기</button>
@@ -268,6 +270,7 @@
         </div>
       </div>
     </div>
+    <p class="tiny muted"><a href="privacy.html" target="_blank" rel="noopener">개인정보처리방침</a> <button type="button" class="link-btn" id="accountDelete">계정 삭제</button></p>
     <p class="error" id="profileError" hidden></p>
     <div class="modal-actions">
       <button class="btn ghost" type="button" id="profileCancel">취소</button>
@@ -304,7 +307,7 @@
     <div class="theme-grid" id="themeChips"></div>
     <label class="f">최대 인원 <b id="cMaxLabel">8</b>명</label>
     <input type="range" id="cMax" min="2" max="16" value="8">
-    <label class="toggle-row"><span>비공개<small>목록에 보이지 않고 방 번호로만 입장</small></span><input type="checkbox" id="cPrivate" class="switch"></label>
+    <label class="toggle-row"><span>비공개<small>목록에 보이지 않고 8자리 방 번호나 초대 링크로만 입장</small></span><input type="checkbox" id="cPrivate" class="switch"></label>
     <p class="error" id="createError" hidden></p>
     <div class="modal-actions">
       <button class="btn ghost" type="button" data-close>취소</button>
@@ -360,7 +363,7 @@
 
     <section class="pane" data-pane="access" hidden>
       <label class="toggle-row" data-perm="mod"><span>입장 제한<small>새로 들어오려는 사람을 막아요 (이미 있는 사람은 그대로)</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sLock" class="switch"></label>
-      <label class="toggle-row" data-perm="host"><span>비공개<small>방 목록에서 숨기고 방 번호로만 입장해요</small></span><em class="perm">방장</em><input type="checkbox" id="sPrivate" class="switch"></label>
+      <label class="toggle-row" data-perm="host"><span>비공개<small>방 목록에서 숨겨요. 4자리 번호는 추측될 수 있으니, 꼭 비공개여야 하면 새 비공개방을 만드세요</small></span><em class="perm">방장</em><input type="checkbox" id="sPrivate" class="switch"></label>
       <label class="toggle-row" data-perm="mod"><span>채팅 잠금<small>방장과 모더레이터만 채팅할 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sChatLock" class="switch"></label>
       <label class="toggle-row" data-perm="mod"><span>블록 편집 잠금<small>방장과 모더레이터만 블록을 쌓고 지울 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sBuildLock" class="switch"></label>
       <label class="toggle-row" data-perm="mod"><span>화면 공유 잠금<small>방장과 모더레이터만 화면을 공유할 수 있어요</small></span><em class="perm">모더레이터 이상</em><input type="checkbox" id="sShareLock" class="switch"></label>
@@ -471,6 +474,15 @@
       <label class="f">브라우저 슬롯 <em class="perm">방장</em></label>
       <ul class="manage-list" id="blockSlots"></ul>
     </div>
+  </div>
+</div>
+
+<!-- ============ 신고함 (관리자) ============ -->
+<div class="modal" id="adminModal" hidden>
+  <div class="sheet modal-card wide">
+    <div class="sheet-head"><h2>신고함</h2><div class="sp"></div><button class="ibtn flat" type="button" data-close title="닫기"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <p class="hint">최근 100건이에요. 계정 정지는 Firebase 콘솔 → Authentication 에서 대상 uid 로 찾아 주세요.</p>
+    <ul class="manage-list" id="adminList"></ul>
   </div>
 </div>
 

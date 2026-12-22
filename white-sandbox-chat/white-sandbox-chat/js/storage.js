@@ -4,7 +4,7 @@
 // - 받은 파일은 크기 · 'glTF' 매직 바이트를 확인한 뒤 blob URL 로 넘겨요.
 // - 설정이 없거나 업로드가 실패하면 이 기기(IndexedDB) 저장으로 자동 폴백하고 안내해요.
 import { SHARED_STORAGE, firebaseConfig } from './firebase-config.js';
-import { app, auth, useEmulator } from './firebase.js';
+import { app, auth, useEmulator, appCheckToken } from './firebase.js';
 import { getFileUrl, getFileMeta, MAX_BYTES } from './library.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/13.5.1/firebase-storage.js';
@@ -83,6 +83,8 @@ export function sharedAvatarUrl(owner, id, fmt) {
     if (storageMode() === 'firebase') {
       const tok = await auth.currentUser?.getIdToken?.().catch(() => null);
       if (tok) headers.Authorization = 'Firebase ' + tok;
+      const ac = await appCheckToken();
+      if (ac) headers['X-Firebase-AppCheck'] = ac;
     }
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 60000);
@@ -154,4 +156,19 @@ export async function deleteShared(localId) {
     const { getStorage, ref, deleteObject } = await import(SDK);
     await deleteObject(ref(getStorage(app), path(uid, v.id, v.fmt)));
   } catch { /* 이미 없거나 권한 없음 */ }
+}
+
+/** 계정 삭제: 공유 저장소의 내 폴더를 비워요. 지우지 못한 파일이 있으면 false */
+export async function deleteAllShared(uid) {
+  const had = Object.values(links()).some((v) => isSharedId(v?.id));
+  try { localStorage.removeItem(LINK_KEY); } catch { /* 저장 불가 */ }
+  if (storageMode() !== 'firebase') return !(had && storageMode() === 'r2'); // R2 는 이 앱에서 지울 수 없어요
+  try {
+    const { getStorage, ref, listAll, deleteObject } = await import(SDK);
+    const st = getStorage(app);
+    st.maxOperationRetryTime = 8000;
+    const { items } = await listAll(ref(st, `avatars/${uid}`));
+    await Promise.all(items.map((i) => deleteObject(i)));
+    return true;
+  } catch { return !had; } // 저장소를 켜지 않은 프로젝트면 지울 파일도 없어요
 }
