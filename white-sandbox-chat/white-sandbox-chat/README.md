@@ -5,7 +5,7 @@
 **Firebase Auth(구글 로그인) + Realtime Database + WebRTC** 구조라 여러 사람이 실제로 동시에 접속할 수 있어요.
 
 - 빌드 도구가 필요 없습니다. Three.js · Firebase SDK · VRM · MediaPipe 는 CDN(ES 모듈)에서 **필요할 때만** 불러오므로 폴더를 그대로 정적 호스팅에 올리면 됩니다.
-- PC(키보드·마우스)와 스마트폰(터치·D-패드·핀치 줌) 모두 지원합니다.
+- PC(키보드·마우스)와 스마트폰(터치·조이스틱·핀치 줌) 모두 지원합니다.
 - 마이크만 / 채팅만 / 저사양 / 모바일 사용자가 **같은 방에서 함께** 쓸 수 있도록, 카메라 · 트래킹 · 화면 공유는 모두 선택 기능이고 없으면 자연스럽게 빠져요.
 
 ---
@@ -34,6 +34,9 @@ white-sandbox-chat/            (폴더 · 저장소 이름은 그대로 유지)
 │   ├── spatial.js          # 공간 오디오(PannerNode) · 개인 볼륨 0~200% · 스피커 선택
 │   ├── screen.js           # 화면 공유: 방 안 큰 스크린 + 크게 보기/전체 화면 + 공유 잠금
 │   ├── tracking.js         # MediaPipe 얼굴 · 상체 · 손 트래킹 (켤 때만 동적 로딩)
+│   ├── track-core.js / track-worker.js  # 트래킹 추론 (워커에서 실행, 못 쓰면 메인 스레드)
+│   ├── joystick.js         # 모바일 이동 조이스틱
+│   ├── i18n.js / i18n-ja.js  # 화면 언어 (한국어 원문이 키, 일본 지역이면 일본어)
 │   ├── storage.js          # 아바타 공유 저장소 어댑터 (Firebase Storage / R2) + 로컬 폴백
 │   ├── presets.js          # 개인 프리셋 (최대 5개)
 │   ├── blocktools.js       # 블록 실행 취소 · JSON 내보내기/불러오기 검증 · 슬롯
@@ -45,12 +48,15 @@ white-sandbox-chat/            (폴더 · 저장소 이름은 그대로 유지)
 │   ├── library.js / library-ui.js  # 내 3D 파일 보관함(IndexedDB) + 모달
 │   ├── assets.js / rig-static.js   # 에셋 카탈로그 · 로더 · 간이 리그
 │   └── ui.js               # XSS 방지 도우미(esc · safePhotoUrl · safeColor) · 토스트 · 모달 등
-├── privacy.html            # 개인정보처리방침 (문의처 · 시행일 확인 후 사용)
+├── privacy.html / privacy-ja.html  # 개인정보처리방침 (문의처 · 시행일 확인 후 사용)
 ├── database.rules.json     # ★ Realtime Database 보안 규칙
 ├── storage.rules           # ★ Firebase Storage 보안 규칙 (공유 아바타)
 ├── firebase.json           # Hosting(보안 헤더 · CSP) / 규칙 / 에뮬레이터 설정
 └── vercel.json             # Vercel 보안 헤더 · CSP
 ```
+
+> **화면 언어**: 기기 시간대가 일본(Asia/Tokyo)이거나 브라우저 언어가 일본어면 일본어, 아니면 한국어예요. 주소에 `?lang=ja` · `?lang=ko` 를 붙이면 직접 고를 수 있고 기억돼요 (`?lang=auto` 로 해제).
+> 화면에 나오는 한국어를 새로 쓰거나 고치면 `tr('…')` 로 감싸고 `js/i18n-ja.js` 에도 같은 원문을 키로 추가하세요. 사용자가 쓴 글(채팅 · 닉네임 · 방 제목)은 번역하지 않아요.
 
 > localStorage · IndexedDB 키 접두사(`whiteSandbox.`)와 에뮬레이터 프로젝트 id(`demo-white-sandbox`)는 기존 사용자 설정이 유지되도록 그대로 두었어요.
 
@@ -159,7 +165,7 @@ firebase deploy --only storage                     # (선택) 공유 아바타 �
 
 | 기능 | PC | 모바일 |
 |---|---|---|
-| 이동 | WASD / 방향키, 바닥 클릭 (낮은 턱은 자동 점프) | D-패드, 바닥 탭 |
+| 이동 | WASD / 방향키, 바닥 클릭 (낮은 턱은 자동 점프) | 왼쪽 아래 조이스틱 (민 만큼 빨라져요), 바닥 탭 |
 | 시점 | 드래그 회전 · 휠 줌 · R 초기화 · V 1인칭 | 드래그 · 핀치 |
 | 점프 | Space (최고 약 1.5m → 블록 1칸) | ↑ 버튼 |
 | 채팅 | Enter/T → 입력 → Enter. 왼쪽 아래 **반투명 채팅창**(최근 50개). 위로 올려 보는 중에는 자동 스크롤이 멈추고 '새 메시지' 버튼이 떠요 | 하단 입력창 |

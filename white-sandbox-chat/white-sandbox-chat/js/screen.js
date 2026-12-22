@@ -6,6 +6,7 @@ import { ref, set, remove, onValue, onDisconnect, serverTimestamp } from './fire
 import { $, toast } from './ui.js';
 import { canShareScreen } from './media.js';
 import { ManualVideoTexture } from './facecam.js';
+import { tr } from './i18n.js';
 
 const W = 6.4, H = 3.6;
 
@@ -69,7 +70,7 @@ export class ScreenShare {
     // 다른 사람이 중지시켰거나(방장 · 모더레이터) 노드가 사라졌으면 내 공유도 멈춰요
     if (this.local && this.state?.uid !== this.uid) {
       this.stopLocal();
-      toast('화면 공유가 중지되었어요');
+      toast(tr('화면 공유가 중지되었어요'));
     }
     this.pickVideo();
     this.onChange?.();
@@ -107,24 +108,24 @@ export class ScreenShare {
     chip.hidden = !on;
     if (on) {
       const mine = this.state.uid === this.uid;
-      $('#shareChipText').textContent = mine ? '내 화면을 공유 중' : `${this.state.name} 님이 화면 공유 중`;
-      $('#shareToggle3d').textContent = this.hidden3d ? '스크린 보이기' : '스크린 숨기기';
+      $('#shareChipText').textContent = mine ? tr('내 화면을 공유 중') : tr`${this.state.name} 님이 화면 공유 중`;
+      $('#shareToggle3d').textContent = this.hidden3d ? tr('스크린 보이기') : tr('스크린 숨기기');
       $('#shareStop').hidden = !(mine || this.canBypassLock());
-      $('#shareStop').textContent = mine ? '공유 중지' : '공유 중지시키기';
-      $('#screenViewTitle').textContent = mine ? '내 화면' : `${this.state.name} 님의 화면`;
+      $('#shareStop').textContent = mine ? tr('공유 중지') : tr('공유 중지시키기');
+      $('#screenViewTitle').textContent = mine ? tr('내 화면') : tr`${this.state.name} 님의 화면`;
     } else this.closeView();
     const b = $('#screenBtn');
     b.classList.toggle('live', this.sharing);
     b.setAttribute('aria-pressed', String(this.sharing));
-    b.title = this.sharing ? '화면 공유 중지' : !canShareScreen() ? '이 기기에서는 화면 공유를 지원하지 않아요' : this.isLocked() && !this.canBypassLock() ? '화면 공유가 잠겨 있어요' : '화면 공유';
+    b.title = this.sharing ? tr('화면 공유 중지') : !canShareScreen() ? tr('이 기기에서는 화면 공유를 지원하지 않아요') : this.isLocked() && !this.canBypassLock() ? tr('화면 공유가 잠겨 있어요') : tr('화면 공유');
     b.classList.toggle('locked', !this.sharing && (!canShareScreen() || (this.isLocked() && !this.canBypassLock())));
   }
 
   async toggle() {
     if (this.sharing) { await this.stop(); return; }
-    if (!canShareScreen()) { toast('이 기기(브라우저)에서는 화면 공유를 지원하지 않아요', 'err'); return; }
-    if (this.isLocked() && !this.canBypassLock()) { toast('화면 공유가 잠겨 있어요 (방장 · 모더레이터만 가능)', 'err'); return; }
-    if (this.state && this.state.uid !== this.uid) { toast(`${this.state.name} 님이 공유 중이에요`, 'err'); return; }
+    if (!canShareScreen()) { toast(tr('이 기기(브라우저)에서는 화면 공유를 지원하지 않아요'), 'err'); return; }
+    if (this.isLocked() && !this.canBypassLock()) { toast(tr('화면 공유가 잠겨 있어요 (방장 · 모더레이터만 가능)'), 'err'); return; }
+    if (this.state && this.state.uid !== this.uid) { toast(tr`${this.state.name} 님이 공유 중이에요`, 'err'); return; }
     let stream;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -132,7 +133,7 @@ export class ScreenShare {
         audio: true,
       });
     } catch (e) {
-      if (e?.name !== 'NotAllowedError') toast('화면 공유를 시작하지 못했어요: ' + (e?.message || e), 'err');
+      if (e?.name !== 'NotAllowedError') toast(tr('화면 공유를 시작하지 못했어요: ') + (e?.message || e), 'err');
       return;
     }
     if (this.stopped) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -142,7 +143,7 @@ export class ScreenShare {
       await onDisconnect(r).remove();
     } catch {
       stream.getTracks().forEach((t) => t.stop());
-      toast('지금은 화면을 공유할 수 없어요 (다른 사람이 공유 중이거나 잠겨 있어요)', 'err');
+      toast(tr('지금은 화면을 공유할 수 없어요 (다른 사람이 공유 중이거나 잠겨 있어요)'), 'err');
       return;
     }
     if (this.stopped) { stream.getTracks().forEach((t) => t.stop()); remove(r).catch(() => {}); return; }
@@ -155,7 +156,7 @@ export class ScreenShare {
     this.localVideo.play().catch(() => {});
     this.voice?.setScreen(vt, at);
     this.pickVideo();
-    toast(at ? '화면 공유를 시작했어요 (소리 포함)' : '화면 공유를 시작했어요');
+    toast(at ? tr('화면 공유를 시작했어요 (소리 포함)') : tr('화면 공유를 시작했어요'));
   }
 
   stopLocal() {
@@ -177,12 +178,12 @@ export class ScreenShare {
   async stopOrForce() {
     if (this.sharing) { await this.stop(); return; }
     if (!this.state || !this.canBypassLock()) return;
-    if (!confirm(`${this.state.name} 님의 화면 공유를 중지시킬까요?`)) return;
-    await remove(ref(this.db, `screen/${this.code}`)).catch((e) => toast('실패: ' + e.message, 'err'));
+    if (!confirm(tr`${this.state.name} 님의 화면 공유를 중지시킬까요?`)) return;
+    await remove(ref(this.db, `screen/${this.code}`)).catch((e) => toast(tr('실패: ') + e.message, 'err'));
   }
 
   openView() {
-    if (!this.video) { toast('화면을 받아오는 중이에요'); return; }
+    if (!this.video) { toast(tr('화면을 받아오는 중이에요')); return; }
     const sv = $('#screenViewVideo');
     sv.srcObject = this.video.srcObject;
     sv.play().catch(() => {});

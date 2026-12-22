@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { MAP_KITS, MAP_BASE, loadModel, forgetModels, disposeObject, fitModel } from './assets.js';
+import { tr } from './i18n.js';
 
 export const MAP_N = 28; // 28 x 28 타일
 export const HALF = MAP_N / 2;
@@ -15,10 +16,10 @@ export const STEP = 0.3;
 export const BODY_H = 1.3; // 머리가 닿는 높이 (이보다 높이 떠 있는 블록 아래로는 지나갈 수 있어요)
 export const MAX_Y = 12; // DB 규칙의 pos.y 상한과 같아요
 export const THEMES = [
-  { id: 'white', label: '화이트', colors: ['#ffffff', '#dfe5ee'] },
-  { id: 'forest', label: '숲', colors: ['#9ad67f', '#2f8f4e'] },
-  { id: 'city', label: '도시', colors: ['#cfd6e0', '#5b6472'] },
-  { id: 'ocean', label: '바다', colors: ['#f3e2b3', '#3bbbe0'] },
+  { id: 'white', label: tr('화이트'), colors: ['#ffffff', '#dfe5ee'] },
+  { id: 'forest', label: tr('숲'), colors: ['#9ad67f', '#2f8f4e'] },
+  { id: 'city', label: tr('도시'), colors: ['#cfd6e0', '#5b6472'] },
+  { id: 'ocean', label: tr('바다'), colors: ['#f3e2b3', '#3bbbe0'] },
 ];
 // 예전 방(plaza/garden/terrace)도 새 테마로 자연스럽게 매핑
 const LEGACY = { plaza: 'white', terrace: 'white', garden: 'forest' };
@@ -395,7 +396,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
       let box = new THREE.Box3().setFromObject(holder);
       const size = box.getSize(new THREE.Vector3());
       const span = Math.max(size.x, size.z);
-      if (!(span > 1e-4) || !isFinite(span)) throw new Error('모델 크기를 읽을 수 없어요');
+      if (!(span > 1e-4) || !isFinite(span)) throw new Error(tr('모델 크기를 읽을 수 없어요'));
       model.scale.multiplyScalar(CUSTOM_SPAN / span);
       holder.updateMatrixWorld(true);
       box = new THREE.Box3().setFromObject(holder);
@@ -947,6 +948,13 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
   }
 
   // ---------- 그래픽 옵션 (실행 중 변경) ----------
+  // perfScale: 카메라 · 트래킹 때문에 버벅이는 동안만 room.js 가 해상도를 잠시 낮춰요 (1 = 설정 그대로)
+  let perfScale = 1, gfxNow = gfx;
+  function applyDpr() {
+    const pr = Math.max(Math.min(1, dprFor(gfxNow)), dprFor(gfxNow) * perfScale);
+    if (renderer.getPixelRatio() !== pr) { renderer.setPixelRatio(pr); resize(); }
+  }
+  function setPerfScale(s) { perfScale = s; applyDpr(); }
   function applyGfx(g) {
     if (!g) return;
     const shadows = !!g.shadows;
@@ -960,8 +968,8 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
       sun.shadow.mapSize.set(size, size);
       sun.shadow.map?.dispose(); sun.shadow.map = null;
     }
-    const pr = dprFor(g);
-    if (renderer.getPixelRatio() !== pr) { renderer.setPixelRatio(pr); resize(); }
+    gfxNow = g;
+    applyDpr();
   }
 
   // ---------- 레이캐스트 ----------
@@ -1032,6 +1040,6 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     setBlock, clearBlocks, blocks, columnHeight,
     ghost, marker,
     moveWithCollision, blocked, getGroundY, liftOut, findSpawn, freeSpot,
-    seats, nearestSeat, applyGfx,
+    seats, nearestSeat, applyGfx, setPerfScale,
   };
 }

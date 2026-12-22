@@ -3,6 +3,7 @@
 // - VRM 파일에는 보통 애니메이션이 없어서, 사람 뼈대에 서 있기(Idle) / 달리기 동작을 코드로 입혀요
 // - three-vrm 은 .vrm 을 처음 쓸 때만 내려받아요 (일반 사용자는 영향 없음)
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { tr } from './i18n.js';
 
 let libP = null;
 const lib = () => (libP ||= import('@pixiv/three-vrm'));
@@ -17,7 +18,7 @@ export async function loadVrm(url, timeoutMs = 60000) {
     loader.load(url, (g) => { clearTimeout(timer); resolve(g); }, undefined, (e) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error('vrm load failed')); });
   });
   const vrm = gltf.userData.vrm;
-  if (!vrm) throw new Error('VRM 정보가 없는 파일이에요');
+  if (!vrm) throw new Error(tr('VRM 정보가 없는 파일이에요'));
   VRMUtils.removeUnnecessaryVertices(gltf.scene);
   VRMUtils.combineSkeletons?.(gltf.scene);
   VRMUtils.rotateVRM0(vrm); // VRM 0.x 는 뒤(-Z)를 보고 있어서 앞(+Z)으로 돌려요

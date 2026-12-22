@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { isCustomId, getFileUrl } from './library.js';
+import { tr } from './i18n.js';
 
 export const AVATAR_BASE = 'public/models/avatars/';
 export const MAP_BASE = 'public/models/maps/';
@@ -12,16 +13,16 @@ export const MAP_BASE = 'public/models/maps/';
 // animFiles: 캐릭터 파일에 애니메이션이 들어 있지 않은 팩(KayKit 등)용 공용 리그 애니메이션 파일(선택)
 const KAYKIT_ANIMS = ['kaykit_rig_general.glb', 'kaykit_rig_movement.glb'];
 export const AVATAR_MODELS = [
-  { id: 'mini', label: '미니미', builtin: true },
-  { id: 'kaykit-knight', label: '기사', pack: 'KayKit', file: 'kaykit_knight.glb', animFiles: KAYKIT_ANIMS },
-  { id: 'kaykit-barbarian', label: '바바리안', pack: 'KayKit', file: 'kaykit_barbarian.glb', animFiles: KAYKIT_ANIMS },
-  { id: 'kaykit-mage', label: '마법사', pack: 'KayKit', file: 'kaykit_mage.glb', animFiles: KAYKIT_ANIMS },
-  { id: 'kaykit-rogue', label: '도적', pack: 'KayKit', file: 'kaykit_rogue.glb', animFiles: KAYKIT_ANIMS },
-  { id: 'kenney-a', label: '케니 A', pack: 'Kenney', file: 'kenney_character_a.glb' },
-  { id: 'kenney-b', label: '케니 B', pack: 'Kenney', file: 'kenney_character_b.glb' },
-  { id: 'kenney-c', label: '케니 C', pack: 'Kenney', file: 'kenney_character_c.glb' },
-  { id: 'quaternius-a', label: '쿼터니우스 A', pack: 'Quaternius', file: 'quaternius_character_a.glb' },
-  { id: 'quaternius-b', label: '쿼터니우스 B', pack: 'Quaternius', file: 'quaternius_character_b.glb' },
+  { id: 'mini', label: tr('미니미'), builtin: true },
+  { id: 'kaykit-knight', label: tr('기사'), pack: 'KayKit', file: 'kaykit_knight.glb', animFiles: KAYKIT_ANIMS },
+  { id: 'kaykit-barbarian', label: tr('바바리안'), pack: 'KayKit', file: 'kaykit_barbarian.glb', animFiles: KAYKIT_ANIMS },
+  { id: 'kaykit-mage', label: tr('마법사'), pack: 'KayKit', file: 'kaykit_mage.glb', animFiles: KAYKIT_ANIMS },
+  { id: 'kaykit-rogue', label: tr('도적'), pack: 'KayKit', file: 'kaykit_rogue.glb', animFiles: KAYKIT_ANIMS },
+  { id: 'kenney-a', label: tr('케니 A'), pack: 'Kenney', file: 'kenney_character_a.glb' },
+  { id: 'kenney-b', label: tr('케니 B'), pack: 'Kenney', file: 'kenney_character_b.glb' },
+  { id: 'kenney-c', label: tr('케니 C'), pack: 'Kenney', file: 'kenney_character_c.glb' },
+  { id: 'quaternius-a', label: tr('쿼터니우스 A'), pack: 'Quaternius', file: 'quaternius_character_a.glb' },
+  { id: 'quaternius-b', label: tr('쿼터니우스 B'), pack: 'Quaternius', file: 'quaternius_character_b.glb' },
 ];
 export const avatarModel = (id) => AVATAR_MODELS.find((m) => m.id === id) || AVATAR_MODELS[0];
 // 사용자가 직접 올린 .glb (이 브라우저에만 저장돼 있어요)

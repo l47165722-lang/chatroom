@@ -13,6 +13,7 @@ import { listFiles, isCustomId, bus as libBus } from './library.js';
 import { initLibraryUI, openLibrary } from './library-ui.js';
 import { isSharedId, uploadShared, sharedFor, localIdFor, sharingAvailable, deleteShared, deleteAllShared } from './storage.js';
 import { initAdmin } from './admin.js';
+import { tr } from './i18n.js';
 
 const state = {
   user: null,
@@ -33,7 +34,7 @@ if (useEmulator) $('#emuLogin').hidden = false;
 
 $('#googleBtn').onclick = async () => {
   $('#loginError').hidden = true;
-  if (!isConfigured && !useEmulator) { showLoginError('js/firebase-config.js 에 Firebase 설정을 먼저 입력해 주세요.'); return; }
+  if (!isConfigured && !useEmulator) { showLoginError(tr('js/firebase-config.js 에 Firebase 설정을 먼저 입력해 주세요.')); return; }
   try { await loginWithGoogle(); } catch (e) { showLoginError(authErrorText(e)); }
 };
 $('#emuBtn').onclick = () => emulatorLogin($('#emuName').value.trim() || 'tester').catch((e) => showLoginError(e.message));
@@ -41,11 +42,11 @@ $('#emuBtn').onclick = () => emulatorLogin($('#emuName').value.trim() || 'tester
 function showLoginError(t) { $('#loginError').textContent = t; $('#loginError').hidden = false; }
 function authErrorText(e) {
   const m = {
-    'auth/popup-closed-by-user': '로그인 창이 닫혔어요.',
-    'auth/unauthorized-domain': '이 도메인이 Firebase 승인된 도메인에 없어요. (README 4단계 참고)',
-    'auth/network-request-failed': '네트워크 오류가 발생했어요.',
+    'auth/popup-closed-by-user': tr('로그인 창이 닫혔어요.'),
+    'auth/unauthorized-domain': tr('이 도메인이 Firebase 승인된 도메인에 없어요. (README 4단계 참고)'),
+    'auth/network-request-failed': tr('네트워크 오류가 발생했어요.'),
   };
-  return m[e.code] || `로그인 실패: ${e.message}`;
+  return m[e.code] || tr`로그인 실패: ${e.message}`;
 }
 
 // 로그인 화면 배경: 챗룸 화이트 맵 + 미니미들이 아장아장
@@ -145,7 +146,7 @@ async function ensureProfile() {
     loading(true);
     await loadProfile();
     loading(false);
-    if (state.profileError) { toast('프로필을 불러오지 못했어요 · 연결을 확인하고 다시 시도해 주세요', 'err'); return false; }
+    if (state.profileError) { toast(tr('프로필을 불러오지 못했어요 · 연결을 확인하고 다시 시도해 주세요'), 'err'); return false; }
     renderMe();
     if (state.profile) return true;
   }
@@ -195,12 +196,12 @@ function resolveModel(id) {
 const localModel = (m) => (isSharedId(m) ? localIdFor(m) || m : m || 'mini');
 
 async function shareAvatar(localId) {
-  if (!sharingAvailable()) { toast('공유 저장소가 설정되지 않았어요 · 이 아바타는 이 기기에서만 보여요 (README 참고)', 'err'); return false; }
+  if (!sharingAvailable()) { toast(tr('공유 저장소가 설정되지 않았어요 · 이 아바타는 이 기기에서만 보여요 (README 참고)'), 'err'); return false; }
   try {
     loading(true);
     await uploadShared(localId);
   } catch (e) {
-    toast(e.message + ' · 이 기기에만 저장돼요 (다른 사람에게는 미니미로 보여요)', 'err');
+    toast(e.message + tr(' · 이 기기에만 저장돼요 (다른 사람에게는 미니미로 보여요)'), 'err');
     return false;
   } finally { loading(false); }
   await applyAvatarModel(localId);
@@ -212,27 +213,27 @@ async function applyLook(look) {
   if (!state.profile) return;
   const next = { ...state.profile, color: look.color, ears: look.ears, acc: look.acc, model: look.model || 'mini', mf: look.mf || null };
   if (isCustomId(next.model)) Object.assign(next, resolveModel(next.model));
-  try { await set(ref(db, `users/${state.user.uid}`), toDb(next)); } catch (err) { toast('외형을 바꾸지 못했어요: ' + err.message, 'err'); return; }
+  try { await set(ref(db, `users/${state.user.uid}`), toDb(next)); } catch (err) { toast(tr('외형을 바꾸지 못했어요: ') + err.message, 'err'); return; }
   state.profile = { ...next, updatedAt: Date.now() };
   renderMe();
   state.room?.updateMyProfile(state.profile);
 }
 // 보관함에서 고른 아바타를 프로필에 바로 반영
 async function applyAvatarModel(id) {
-  if (!state.profile) { toast('먼저 프로필을 만들어 주세요', 'err'); return; }
+  if (!state.profile) { toast(tr('먼저 프로필을 만들어 주세요'), 'err'); return; }
   const r = resolveModel(id);
   const next = { ...state.profile, model: r.model, mf: r.mf };
   try {
     await set(ref(db, `users/${state.user.uid}`), toDb(next));
-  } catch (err) { toast('적용 실패: ' + err.message, 'err'); return; }
+  } catch (err) { toast(tr('적용 실패: ') + err.message, 'err'); return; }
   state.profile = { ...next, updatedAt: Date.now() };
   renderMe();
   state.room?.updateMyProfile(state.profile);
   if (draft) { draft.model = id; renderModelGrid(); preview?.update(); }
-  toast(id === 'mini' ? '기본 미니미로 바꿨어요'
-    : isSharedId(r.model) ? '아바타를 적용했어요 · 모두에게 보여요'
-      : isCustomId(r.model) ? `아바타를 적용했어요 · 다른 사람에게는 미니미로 보여요${sharingAvailable() ? " ('모두에게 공유'를 누르면 함께 보여요)" : ''}`
-        : '아바타를 적용했어요');
+  toast(id === 'mini' ? tr('기본 미니미로 바꿨어요')
+    : isSharedId(r.model) ? tr('아바타를 적용했어요 · 모두에게 보여요')
+      : isCustomId(r.model) ? tr`아바타를 적용했어요 · 다른 사람에게는 미니미로 보여요${sharingAvailable() ? tr(" ('모두에게 공유'를 누르면 함께 보여요)") : ''}`
+        : tr('아바타를 적용했어요'));
 }
 
 // ================= 프로필 =================
@@ -243,7 +244,7 @@ function openProfile(required = false) {
   draft.model = localModel(draft.model);
   draft.owner = state.user?.uid;
   if (!draft.nickname && state.user?.displayName) draft.nickname = state.user.displayName.slice(0, 12);
-  $('#profileTitle').textContent = required ? '프로필 만들기' : '프로필';
+  $('#profileTitle').textContent = required ? tr('프로필 만들기') : tr('프로필');
   $('#profileCancel').hidden = required;
   $('#accountDelete').hidden = required;
   $('#nickInput').value = draft.nickname;
@@ -265,7 +266,7 @@ $('#meChip').onclick = async () => { if (await ensureProfile()) openProfile(fals
 
 // 계정 삭제: 다시 로그인으로 본인 확인 → 공유 아바타 · 프로필 · 로그인 계정 순서로 지워요
 $('#accountDelete').onclick = async () => {
-  if (!confirm('계정을 삭제할까요?\n프로필, 사진, 공유한 아바타가 지워지고 되돌릴 수 없어요.')) return;
+  if (!confirm(tr('계정을 삭제할까요?\n프로필, 사진, 공유한 아바타가 지워지고 되돌릴 수 없어요.'))) return;
   const user = state.user;
   try {
     await reauthenticate(user);
@@ -275,8 +276,8 @@ $('#accountDelete').onclick = async () => {
     const filesOk = await deleteAllShared(user.uid);
     await remove(ref(db, `users/${user.uid}`));
     await deleteUser(user);
-    toast(filesOk ? '계정을 삭제했어요' : '계정을 삭제했어요 · 공유 아바타 파일은 지우지 못했어요. 운영자에게 알려 주세요', filesOk ? '' : 'err');
-  } catch (e) { toast('계정을 삭제하지 못했어요: ' + authErrorText(e), 'err'); } finally { loading(false); }
+    toast(filesOk ? tr('계정을 삭제했어요') : tr('계정을 삭제했어요 · 공유 아바타 파일은 지우지 못했어요. 운영자에게 알려 주세요'), filesOk ? '' : 'err');
+  } catch (e) { toast(tr('계정을 삭제하지 못했어요: ') + authErrorText(e), 'err'); } finally { loading(false); }
 };
 
 // 프로필 사진: 가운데를 정사각형으로 잘라 작게 줄여서 저장해요
@@ -304,7 +305,7 @@ $('#profileCancel').onclick = closeProfile;
 $('#profileForm').onsubmit = async (e) => {
   e.preventDefault();
   const nickname = $('#nickInput').value.trim();
-  if (!validNick(nickname)) { $('#profileError').textContent = '닉네임은 2~12자로 입력해 주세요.'; $('#profileError').hidden = false; return; }
+  if (!validNick(nickname)) { $('#profileError').textContent = tr('닉네임은 2~12자로 입력해 주세요.'); $('#profileError').hidden = false; return; }
   const r = resolveModel(draft.model || 'mini');
   const next = { nickname, color: draft.color, ears: draft.ears, acc: draft.acc, model: r.model, mf: r.mf, photo: draft.photo || null, pv: draft.pv || null };
   try {
@@ -313,12 +314,12 @@ $('#profileForm').onsubmit = async (e) => {
     renderMe();
     state.room?.updateMyProfile(state.profile);
     closeProfile();
-    toast('프로필을 저장했어요');
+    toast(tr('프로필을 저장했어요'));
     const invited = state.pendingRoom;
     state.pendingRoom = null;
     if (invited && !state.room) joinRoom(invited);
   } catch (err) {
-    $('#profileError').textContent = '저장 실패: ' + err.message + (/permission/i.test(err.message) ? ' (database.rules.json 최신 규칙을 게시했는지 확인해 주세요)' : '');
+    $('#profileError').textContent = tr('저장 실패: ') + err.message + (/permission/i.test(err.message) ? tr(' (database.rules.json 최신 규칙을 게시했는지 확인해 주세요)') : '');
     $('#profileError').hidden = false;
   }
 };
@@ -340,7 +341,7 @@ async function renderModelGrid() {
     b.dataset.id = m.id;
     b.className = 'model-card' + (m.id === draft.model ? ' on' : '');
     const c = PACK_COLORS[m.pack] || ['#ffffff', '#cdd6e6'];
-    b.innerHTML = `<span class="model-sw" style="background:${c[0]}${m.custom ? ';color:#fff' : ''}">${m.builtin ? icon('cube', 'sm') : esc(m.label.slice(0, 1))}</span><span class="model-name">${esc(m.label)}</span>${m.pack ? `<span class="model-pack">${esc(m.pack)}</span>` : ''}`;
+    b.innerHTML = `<span class="model-sw" style="background:${c[0]}${m.custom ? ';color:#fff' : ''}">${m.builtin ? icon('cube', 'sm') : esc(m.label.slice(0, 1))}</span><span class="model-name">${esc(m.label)}</span>${m.pack ? `<span class="model-pack">${esc(m.custom ? tr('내 파일') : m.pack)}</span>` : ''}`;
     b.onclick = () => {
       draft.model = m.id;
       [...grid.children].forEach((x) => x.classList.toggle('on', x === b));
@@ -377,7 +378,7 @@ function startPreview() {
   const av = createAvatar(draft);
   scene.add(av.group);
   const stateEl = $('#previewState');
-  const stateText = { loading: '불러오는 중…', fallback: '파일이 없어 미니미로 표시돼요', ready: '', mini: '' };
+  const stateText = { loading: tr('불러오는 중…'), fallback: tr('파일이 없어 미니미로 표시돼요'), ready: '', mini: '' };
   av.onModelState = (st) => { stateEl.textContent = stateText[st] || ''; stateEl.classList.toggle('warn', st === 'fallback'); };
   let raf, last = performance.now(), t = 0, camH = av.headHeight;
   const loop = (now) => {
@@ -469,9 +470,9 @@ function renderRooms() {
       return !r.isPrivate;
     })
     .sort((a, b) => b.count - a.count || (b.createdAt || 0) - (a.createdAt || 0));
-  $('#roomCount').textContent = items.length ? `${items.length}개` : '';
+  $('#roomCount').textContent = items.length ? tr`${items.length}개` : '';
   if (!items.length) {
-    list.innerHTML = '<div class="empty muted">열린 방이 없어요. 첫 방을 만들어 보세요</div>';
+    list.innerHTML = `<div class="empty muted">${tr('열린 방이 없어요. 첫 방을 만들어 보세요')}</div>`;
     return;
   }
   list.innerHTML = '';
@@ -482,7 +483,7 @@ function renderRooms() {
     el.type = 'button';
     el.className = 'room surface' + (blocked ? ' disabled' : '');
     const th = THEMES.find((t) => t.id === normalizeTheme(r.theme)) || THEMES[0];
-    const state = r.banned ? '차단됨' : full ? '가득 참' : r.locked ? '잠김' : '';
+    const state = r.banned ? tr('차단됨') : full ? tr('가득 참') : r.locked ? tr('잠김') : '';
     el.innerHTML = `
       <span class="room-sw" style="background:linear-gradient(145deg, ${th.colors[0]}, ${th.colors[1]})"></span>
       <span class="room-body">
@@ -535,7 +536,7 @@ async function cleanupRoom(code) {
 $('#codeForm').onsubmit = (e) => {
   e.preventDefault();
   const code = $('#codeInput').value.trim().toLowerCase();
-  if (!ROOM_CODE_RE.test(code)) { toast('방 번호를 확인해 주세요 (공개방 숫자 4자리 · 비공개방 8자리)', 'err'); return; }
+  if (!ROOM_CODE_RE.test(code)) { toast(tr('방 번호를 확인해 주세요 (공개방 숫자 4자리 · 비공개방 8자리)'), 'err'); return; }
   joinRoom(code);
 };
 $('#codeInput').oninput = (e) => { e.target.value = e.target.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8); };
@@ -544,7 +545,7 @@ $('#codeInput').oninput = (e) => { e.target.value = e.target.value.toLowerCase()
 let newTheme = 'white';
 $('#openCreate').onclick = async () => {
   if (!(await ensureProfile())) return;
-  $('#cTitle').value = `${state.profile.nickname}의 챗룸`;
+  $('#cTitle').value = tr`${state.profile.nickname}의 챗룸`;
   $('#cPrivate').checked = false;
   $('#cMax').value = 8; $('#cMaxLabel').textContent = '8';
   $('#createError').hidden = true;
@@ -585,12 +586,12 @@ $('#createForm').onsubmit = async (e) => {
         if (!(await get(ref(db, `rooms/${c}`))).exists()) throw err; // 번호가 겹친 게 아니면 진짜 오류
       }
     }
-    if (!code) throw new Error('빈 방 번호를 찾지 못했어요. 다시 시도해 주세요.');
+    if (!code) throw new Error(tr('빈 방 번호를 찾지 못했어요. 다시 시도해 주세요.'));
     if (room.isPrivate) saveMyRooms([...myRooms(), code]);
     showModal('createModal', false);
     await enterRoom(code);
   } catch (err) {
-    $('#createError').textContent = '방 만들기 실패: ' + err.message + (/permission/i.test(err.message) ? ' (새 테마를 쓰려면 database.rules.json 최신 규칙을 게시해야 해요)' : '');
+    $('#createError').textContent = tr('방 만들기 실패: ') + err.message + (/permission/i.test(err.message) ? tr(' (새 테마를 쓰려면 database.rules.json 최신 규칙을 게시해야 해요)') : '');
     $('#createError').hidden = false;
   } finally {
     loading(false);
@@ -614,17 +615,17 @@ async function joinRoom(code) {
       get(ref(db, `rooms/${code}`)), get(ref(db, `bans/${code}/${uid}`)), quiet(`members/${code}`), quiet(`left/${code}/u/${uid}`),
     ]);
     let ms = ms0;
-    if (!rs.exists()) throw new Error(`#${code} 방을 찾을 수 없어요`);
+    if (!rs.exists()) throw new Error(tr`#${code} 방을 찾을 수 없어요`);
     const r = rs.val(), host = r.hostUid === uid;
-    if (bs.exists()) throw new Error('방장에 의해 차단된 방이라 입장할 수 없어요');
+    if (bs.exists()) throw new Error(tr('방장에 의해 차단된 방이라 입장할 수 없어요'));
     // 내가 이미 들어가 있음: 방금 새로고침한 흔적이면 곧 사라지고, 계속 남아 있으면 다른 기기 · 탭이에요
     for (let n = 0; ms?.hasChild(uid) && n < 8; n++) { await new Promise((ok) => setTimeout(ok, 600)); ms = await quiet(`members/${code}`); }
-    if (ms?.hasChild(uid)) throw new Error('이미 다른 기기나 탭에서 이 방에 들어가 있어요 · 그쪽에서 나간 뒤 다시 시도해 주세요');
-    if (r.locked && !host && !ticket?.exists() && !(await quiet(`left/${code}/u/${uid}`))?.exists()) throw new Error('방장이 입장을 제한(잠금)한 방이에요');
-    if (ms && ms.size >= r.maxUsers) throw new Error(`방이 가득 찼어요 (${ms.size}/${r.maxUsers})`);
+    if (ms?.hasChild(uid)) throw new Error(tr('이미 다른 기기나 탭에서 이 방에 들어가 있어요 · 그쪽에서 나간 뒤 다시 시도해 주세요'));
+    if (r.locked && !host && !ticket?.exists() && !(await quiet(`left/${code}/u/${uid}`))?.exists()) throw new Error(tr('방장이 입장을 제한(잠금)한 방이에요'));
+    if (ms && ms.size >= r.maxUsers) throw new Error(tr`방이 가득 찼어요 (${ms.size}/${r.maxUsers})`);
     if (ms && !ms.size && !host) { // 오래 비어 있던 방은 끝난 방으로 보고 정리해요
       const last = (await quiet(`left/${code}/last`))?.val() || r.createdAt || 0;
-      if (Date.now() - last > 10 * 60000 && await cleanupRoom(code)) throw new Error(`#${code} 방은 이미 끝났어요`);
+      if (Date.now() - last > 10 * 60000 && await cleanupRoom(code)) throw new Error(tr`#${code} 방은 이미 끝났어요`);
     }
     await enterRoom(code);
   } catch (e) {
@@ -641,9 +642,9 @@ async function enterRoom(code) {
   showScreen('roomScreen');
   const room = new Room({
     db, user: state.user, profile: state.profile, code, onApplyLook: applyLook,
-    onExit: (reason) => {
+    onExit: (reason, kicked) => {
       state.room = null;
-      if (reason) toast(reason, reason.includes('강퇴') || reason.includes('차단') ? 'err' : '');
+      if (reason) toast(reason, kicked ? 'err' : '');
       history.replaceState(null, '', location.pathname + (useEmulator ? '?emulator=1' : ''));
       if (state.user) { showScreen('lobbyScreen'); startLobby(); }
     },

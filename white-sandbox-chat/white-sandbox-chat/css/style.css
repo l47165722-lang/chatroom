@@ -37,6 +37,8 @@
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: light;
 }
+/* 일본어 화면: 가나와 한자가 같은 글꼴로 보이게 */
+:root[lang="ja"] { --font: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif; }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; letter-spacing: -.005em; }
@@ -435,13 +437,17 @@ input[type=range]:disabled { cursor: default; }
 .ctl.live.locked, .ctl.locked { opacity: .55; }
 label.btn.locked { opacity: .45; pointer-events: none; }
 
-/* 모바일 D-패드 */
-.dpad { position: absolute; left: 14px; bottom: calc(86px + var(--safe-b)); width: 144px; height: 144px; z-index: 6; display: none; }
-.dpad button { position: absolute; width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--hair); background: rgba(255, 255, 255, .88); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: var(--sh-sm);
-  color: var(--ink-2); display: grid; place-items: center; touch-action: none; user-select: none; -webkit-user-select: none; transition: transform .1s, background .15s; }
-.dpad button.on { background: var(--ink); color: #fff; transform: scale(.92); }
-.dpad .up { left: 48px; top: 0; } .dpad .down { left: 48px; bottom: 0; transform: rotate(180deg); } .dpad .left { left: 0; top: 48px; transform: rotate(-90deg); } .dpad .right { right: 0; top: 48px; transform: rotate(90deg); }
-.dpad .down.on { transform: rotate(180deg) scale(.92); } .dpad .left.on { transform: rotate(-90deg) scale(.92); } .dpad .right.on { transform: rotate(90deg) scale(.92); }
+/* 모바일 조이스틱 */
+.stick { position: absolute; left: 14px; bottom: calc(86px + var(--safe-b)); width: 132px; height: 132px; z-index: 6; display: none; place-items: center; border-radius: 50%;
+  background: rgba(255, 255, 255, .5); border: 1px solid var(--hair-2); box-shadow: var(--sh-sm); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .15s; }
+.stick.on { background: rgba(255, 255, 255, .72); }
+.stick-knob { width: 56px; height: 56px; border-radius: 50%; background: #fff; border: 1px solid var(--hair-2); box-shadow: var(--sh-md); pointer-events: none; transition: transform .16s var(--ease), background .15s; }
+.stick.on .stick-knob { background: var(--ink); border-color: var(--ink); transition: background .15s; }
+
+/* 모바일 채팅창 접기 버튼: 접어도 펴도 같은 자리에 있어요 */
+.chat-toggle { position: absolute; z-index: 6; display: none; align-items: center; gap: 6px; left: 12px; bottom: calc(228px + var(--safe-b)); height: 36px; padding: 0 12px 0 10px; font-size: 12.5px; font-weight: 650; color: var(--ink-2); white-space: nowrap; }
+.chat-toggle:active { transform: scale(.96); }
+.chat-toggle .badge { top: -6px; right: -6px; font-style: normal; }
 
 /* 토스트 / 로딩 */
 .toast-wrap { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
@@ -514,15 +520,23 @@ label.btn.locked { opacity: .45; pointer-events: none; }
   .help-hint { display: none; }
 }
 @media (max-width: 640px), (pointer: coarse) {
-  .dpad { display: block; }
+  .stick { display: grid; }
+  .chat-toggle { display: inline-flex; }
   .help-hint { display: none; }
-  /* D-패드 위쪽에 겹치지 않게 */
-  .chat-box { left: 10px; bottom: calc(232px + var(--safe-b)); width: min(46vw, 210px); }
+  /* 아래에서부터 조이스틱 → 접기 버튼 → 채팅창 */
+  .chat-box { left: 10px; bottom: calc(272px + var(--safe-b)); width: min(46vw, 210px); }
+  .chat-box.collapsed { display: none; }
   .chat-scroll { pointer-events: auto; }
+  /* 매 프레임 바뀌는 3D 화면 위의 흐림 효과는 휴대폰 GPU 에 큰 부담이라, 끄고 조금 더 불투명하게 */
+  .panel, .chat-box { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .panel { background: rgba(255, 255, 255, .95); }
+  .chat-box { background: rgba(255, 255, 255, .62); }
 }
 @media (max-height: 560px) and (pointer: coarse) {
-  /* 가로 모드 휴대폰: D-패드 오른쪽 */
-  .chat-box { left: 164px; bottom: calc(70px + var(--safe-b)); width: min(30vw, 180px); }
+  /* 가로 모드 휴대폰: 조이스틱 오른쪽 */
+  .stick { bottom: calc(72px + var(--safe-b)); }
+  .chat-toggle { left: 160px; bottom: calc(72px + var(--safe-b)); }
+  .chat-box { left: 160px; bottom: calc(116px + var(--safe-b)); width: min(32vw, 220px); aspect-ratio: auto; height: min(180px, calc(100dvh - 190px)); }
   .fab-col { gap: 5px; bottom: calc(64px + var(--safe-b)); }
   .fab { width: 38px; height: 38px; }
   .sit-hint { bottom: calc(70px + var(--safe-b)); left: auto; right: 64px; transform: none; }
@@ -549,7 +563,7 @@ label.btn.locked { opacity: .45; pointer-events: none; }
   .ctl, .send { width: 38px; height: 38px; }
   .fab-col { right: 10px; bottom: calc(76px + var(--safe-b)); gap: 7px; }
   .fab { width: 44px; height: 44px; }
-  .dpad { left: 10px; bottom: calc(80px + var(--safe-b)); }
+  .stick { left: 12px; bottom: calc(82px + var(--safe-b)); }
   .build-bar { top: 62px; left: 50%; }
   .share-chip { top: 62px; }
   .map-loading { top: 66px; left: 50%; }

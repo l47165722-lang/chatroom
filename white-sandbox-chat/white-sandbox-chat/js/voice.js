@@ -6,6 +6,7 @@
 // - 상대 소리는 AudioMixer(공간 오디오 · 개인 볼륨)를 거쳐 재생돼요.
 import { ref, push, remove, onChildAdded } from './firebase.js';
 import { MicPipeline } from './media.js';
+import { tr } from './i18n.js';
 
 // 연결을 '죽었다'고 보고 새로 맺기까지 기다리는 시간. 너무 짧으면 일시적인 끊김마다 연결이 갈아엎어져 소리가 끊겨요.
 const DISCONNECT_GRACE_MS = 10000;
@@ -82,7 +83,7 @@ export class Voice {
     return el.play().then(() => { this.blockedNotified = false; }).catch((e) => {
       if (e?.name === 'NotAllowedError' && !this.blockedNotified) {
         this.blockedNotified = true;
-        this.onError?.('브라우저가 상대 소리를 막고 있어요. 화면을 한 번 클릭하면 들려요');
+        this.onError?.(tr('브라우저가 상대 소리를 막고 있어요. 화면을 한 번 클릭하면 들려요'));
       }
     });
   }
@@ -282,8 +283,8 @@ export class Voice {
     if (this.warned) return;
     this.warned = true;
     this.onError?.(this.turn
-      ? '일부 참여자와 음성 · 영상 연결에 실패했어요. TURN 서버 상태나 방화벽을 확인해 주세요 (채팅 · 아바타는 계속 쓸 수 있어요)'
-      : '일부 참여자와 음성 · 영상 연결에 실패했어요. 서로 다른 망(회사 · 모바일 데이터)에서는 TURN 서버 설정이 필요해요 (README 참고)');
+      ? tr('일부 참여자와 음성 · 영상 연결에 실패했어요. TURN 서버 상태나 방화벽을 확인해 주세요 (채팅 · 아바타는 계속 쓸 수 있어요)')
+      : tr('일부 참여자와 음성 · 영상 연결에 실패했어요. 서로 다른 망(회사 · 모바일 데이터)에서는 TURN 서버 설정이 필요해요 (README 참고)'));
   }
 
   async handle(msg) {
@@ -397,7 +398,7 @@ export class Voice {
     if (on === this.micOn && !opts?.restart) return;
     if (on) {
       if (this.stopped) return;
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('이 브라우저는 마이크를 지원하지 않아요 (HTTPS 필요)');
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error(tr('이 브라우저는 마이크를 지원하지 않아요 (HTTPS 필요)'));
       const next = new MicPipeline(this.micOpts);
       this.pendingMic = next;
       try { await next.start(); } catch (e) { if (this.pendingMic === next) this.pendingMic = null; throw e; }

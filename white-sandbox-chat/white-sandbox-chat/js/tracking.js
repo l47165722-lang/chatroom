@@ -1,25 +1,13 @@
 // 모션 트래킹 (MediaPipe Tasks Vision) — 켤 때만 CDN 에서 동적으로 불러와요
 // - 얼굴: 고개 회전 · 눈 깜빡임 · 입 벌림 · 미소   - 상체: 어깨 기울기 · 위팔 · 아래팔   - 손: 손가락 굽힘
 // - 결과는 posing.js 의 포즈 프레임(아바타 기준 좌표)으로 만들어 onFrame 으로 넘겨요. 부드럽게 따라가는 처리는 stepPose 가 해요.
+// - 추론은 워커(track-worker.js)에서 돌려서 화면을 그리는 메인 스레드를 막지 않아요. 워커를 못 쓰는 브라우저에서만 메인에서 돌려요.
 // - 영상은 기기 밖으로 나가지 않아요. 다른 사람에게는 관절 값(72바이트)만 DataChannel 로 보내요.
 import * as THREE from 'three';
+import { TaskSet } from './track-core.js';
 
-const VER = '1.5.0';
-const BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}`;
-const MODEL = {
-  face: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-  pose: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-  hands: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-};
 const MAX_HEAD = 1.1; // 고개 최대 회전(rad)
 const VIS = 0.55; // 관절 신뢰도 기준
-
-let libP = null, filesetP = null;
-const lib = () => (libP ||= import(`${BASE}/vision_bundle.mjs`));
-async function fileset() {
-  const { FilesetResolver } = await lib();
-  return (filesetP ||= FilesetResolver.forVisionTasks(`${BASE}/wasm`));
-}
 
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 const _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3();
@@ -100,16 +88,55 @@ function handFrame(res, out) {
   if (fing.l || fing.r) out.fingers = { l: fing.l || [0, 0, 0, 0, 0], r: fing.r || [0, 0, 0, 0, 0] };
 }
 
+// ---------------------------------------------------------------- 추론 워커
+const INPUT_W = 320; // 모델 입력(약 256px)에 충분한 크기로 줄여 보내요
+
+class WorkerTasks {
+  constructor(delegates) {
+    this.delegates = delegates;
+    this.wait = new Map();
+    this.seq = 0;
+    this.w = new Worker(new URL('./track-worker.js', import.meta.url), { type: 'module' });
+    this.w.onmessage = ({ data }) => {
+      const p = this.wait.get(data.id);
+      this.wait.delete(data.id);
+      if (data.error) p?.reject(new Error(data.error)); else p?.resolve(data.res);
+    };
+    this.w.onerror = (e) => { e.preventDefault?.(); this.fail(new Error(e.message || 'worker error')); };
+  }
+  call(msg, transfer = []) {
+    return new Promise((resolve, reject) => {
+      if (this.dead) { reject(this.dead); return; }
+      const id = ++this.seq;
+      this.wait.set(id, { resolve, reject });
+      this.w.postMessage({ ...msg, id }, transfer);
+    });
+  }
+  fail(err) {
+    this.dead = err;
+    for (const p of this.wait.values()) p.reject(err);
+    this.wait.clear();
+  }
+  setWant(want) { return this.call({ type: 'want', want, delegates: this.delegates }); }
+  async detect(video, ts) {
+    const w = Math.min(INPUT_W, video.videoWidth), h = Math.round((video.videoHeight * w) / video.videoWidth);
+    const bmp = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' });
+    return this.call({ type: 'frame', bmp, ts }, [bmp]);
+  }
+  close() { this.w.terminate(); this.fail(new Error('closed')); }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const wantOf = (o) => ({ face: !!o.face, pose: !!o.body, hands: !!o.hands });
+
 export class Tracker {
   constructor({ onFrame, onState }) {
     this.onFrame = onFrame;
     this.onState = onState;
     this.opts = { face: true, body: true, hands: false, fps: 15 };
-    this.tasks = { face: null, pose: null, hands: null };
-    this.loading = {};
+    this.tasks = null; // WorkerTasks 또는 TaskSet(폴백)
     this.video = null;
     this.running = false;
-    this.timer = null;
     this.lastTs = 0;
     this.gen = 0;
   }
@@ -117,87 +144,78 @@ export class Tracker {
   async start(video, opts = {}) {
     this.video = video;
     this.opts = { ...this.opts, ...opts };
-    if (this.running) { await this.ensureTasks(); return; }
+    if (this.running) { await this.tasks?.setWant(wantOf(this.opts)); return; }
     this.running = true;
     const gen = ++this.gen;
     this.onState?.('loading');
     try {
-      await this.ensureTasks();
+      await this.open(gen);
     } catch (e) {
-      if (gen === this.gen) { this.stop(); this.onState?.('error', e); }
+      if (gen !== this.gen) return; // 준비하는 사이에 껐어요
+      this.stop();
+      this.onState?.('error', e);
       throw e;
     }
-    if (gen !== this.gen || !this.running) return;
+    if (gen !== this.gen) return;
     this.onState?.('running');
     this.loop(gen);
   }
 
+  async open(gen) {
+    try {
+      // 워커에서도 GPU 추론은 화면 그리기와 같은 GPU 를 나눠 써서 1초 넘게 멈추기도 했어요 → CPU 를 먼저 써요
+      this.tasks = new WorkerTasks(['CPU', 'GPU']);
+      await this.tasks.setWant(wantOf(this.opts));
+    } catch (e) {
+      if (gen !== this.gen) return;
+      console.warn('[tracking] 워커를 쓸 수 없어 메인 스레드에서 실행해요', e?.message || e);
+      this.tasks?.close();
+      this.tasks = new TaskSet({ delegates: ['GPU', 'CPU'] });
+      await this.tasks.setWant(wantOf(this.opts));
+    }
+  }
+
   async setOptions(opts) {
     this.opts = { ...this.opts, ...opts };
-    if (this.running) await this.ensureTasks().catch((e) => this.onState?.('error', e));
-    // 끈 항목의 모델은 바로 닫아 메모리를 돌려줘요
-    for (const k of ['face', 'pose', 'hands']) {
-      const want = k === 'pose' ? this.opts.body : this.opts[k];
-      if (!want && this.tasks[k]) { try { this.tasks[k].close(); } catch { /* noop */ } this.tasks[k] = null; }
-    }
+    const gen = this.gen;
+    if (this.running) await this.tasks?.setWant(wantOf(this.opts)).catch((e) => { if (gen === this.gen) { this.stop(); this.onState?.('error', e); } });
   }
 
-  async ensureTasks() {
-    const want = { face: this.opts.face, pose: this.opts.body, hands: this.opts.hands };
-    const vision = await lib();
-    const fs = await fileset();
-    for (const k of Object.keys(want)) {
-      if (!want[k] || this.tasks[k] || this.loading[k]) continue;
-      this.loading[k] = (async () => {
-        const mk = async (delegate) => {
-          const base = { baseOptions: { modelAssetPath: MODEL[k], delegate }, runningMode: 'VIDEO' };
-          if (k === 'face') return vision.FaceLandmarker.createFromOptions(fs, { ...base, numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true });
-          if (k === 'pose') return vision.PoseLandmarker.createFromOptions(fs, { ...base, numPoses: 1 });
-          return vision.HandLandmarker.createFromOptions(fs, { ...base, numHands: 2 });
-        };
-        let t;
-        try { t = await mk('GPU'); } catch { t = await mk('CPU'); } // WebGL 이 없거나 실패하면 CPU
-        if (!this.running) { t.close(); return; }
-        this.tasks[k] = t;
-      })().finally(() => { delete this.loading[k]; });
-    }
-    await Promise.all(Object.values(this.loading));
-  }
-
-  loop(gen) {
-    if (gen !== this.gen || !this.running) return;
-    const interval = 1000 / (this.opts.fps || 15);
-    const t0 = performance.now();
-    try {
-      if (!document.hidden && this.video?.readyState >= 2 && this.video.videoWidth > 0) {
-        let ts = Math.round(performance.now());
-        if (ts <= this.lastTs) ts = this.lastTs + 1; // detectForVideo 는 시간이 계속 늘어나야 해요
-        this.lastTs = ts;
-        const out = {};
-        if (this.tasks.face && this.opts.face) faceFrame(this.tasks.face.detectForVideo(this.video, ts), out);
-        if (this.tasks.pose && this.opts.body) poseFrame(this.tasks.pose.detectForVideo(this.video, ts), out);
-        if (this.tasks.hands && this.opts.hands) handFrame(this.tasks.hands.detectForVideo(this.video, ts), out);
-        this.onFrame?.(Object.keys(out).length ? out : null);
+  async loop(gen) {
+    const inWorker = this.tasks instanceof WorkerTasks;
+    while (gen === this.gen) {
+      const t0 = performance.now();
+      try {
+        if (!document.hidden && this.video?.readyState >= 2 && this.video.videoWidth > 0) {
+          let ts = Math.round(t0);
+          if (ts <= this.lastTs) ts = this.lastTs + 1; // detectForVideo 는 시간이 계속 늘어나야 해요
+          this.lastTs = ts;
+          const res = await this.tasks.detect(this.video, ts); // 앞 장의 결과가 온 뒤에만 다음 장을 보내요 (밀리지 않게)
+          if (gen !== this.gen) return;
+          const out = {};
+          if (res.face) faceFrame(res.face, out);
+          if (res.pose) poseFrame(res.pose, out);
+          if (res.hands) handFrame(res.hands, out);
+          this.onFrame?.(Object.keys(out).length ? out : null);
+        }
+      } catch (e) {
+        if (gen !== this.gen) return;
+        console.warn('[tracking]', e);
+        this.stop();
+        this.onState?.('error', e);
+        return;
       }
-    } catch (e) {
-      console.warn('[tracking]', e);
-      this.stop();
-      this.onState?.('error', e);
-      return;
+      // 메인에서 돌릴 때는 추론이 느린 만큼 쉬어서 화면을 그릴 틈을 줘요
+      const spent = performance.now() - t0;
+      await sleep(Math.max(1000 / (this.opts.fps || 15) - spent, inWorker ? 4 : spent * 0.5, 4));
     }
-    // 추론이 느린 기기는 간격을 늘려 화면이 버벅이지 않게 해요
-    const spent = performance.now() - t0;
-    this.timer = setTimeout(() => this.loop(gen), Math.max(interval - spent, spent * 0.5, 8));
   }
 
   stop() {
     this.running = false;
     this.gen++;
-    clearTimeout(this.timer);
-    for (const k of Object.keys(this.tasks)) {
-      try { this.tasks[k]?.close(); } catch { /* noop */ }
-      this.tasks[k] = null;
-    }
+    this.tasks?.close();
+    this.tasks = null;
     this.video = null;
     this.onFrame?.(null);
     this.onState?.('off');

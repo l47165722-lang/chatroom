@@ -6,7 +6,7 @@ import * as THREE from 'three';
 // <video> 텍스처인데 자동 갱신은 하지 않는 버전.
 // - isVideoTexture 가 있어야 three 가 videoWidth/Height 로 올리고 해상도 변화(적응형 화질)도 따라가요.
 //   (그냥 THREE.Texture 로 감싸면 video.width 가 0 이라 검은 화면이 돼요)
-// - VideoTexture 와 달리 requestVideoFrameCallback 루프가 없어서, needsUpdate 는 tick() 에서만 켜요.
+// - VideoTexture 와 달리 스스로 갱신하지 않고, needsUpdate 는 tick() 에서만 켜요.
 export class ManualVideoTexture extends THREE.Texture {
   constructor(video) {
     super(video);
@@ -18,6 +18,9 @@ export class ManualVideoTexture extends THREE.Texture {
   }
   update() {}
 }
+
+const MIN_GAP_MS = 45; // 카메라는 초당 15~24장이라 이보다 자주 올려도 같은 그림이에요
+const NO_CB_MS = 250; // 새 프레임 알림이 이만큼 없으면 알림 없이도 한 번 올려요
 
 const disc = new THREE.CircleGeometry(0.5, 40);
 const ring = new THREE.RingGeometry(0.5, 0.545, 40);
@@ -36,6 +39,12 @@ export function createFacePlane() {
   face.raycast = () => {}; rim.raycast = () => {};
 
   let video = null, tex = null, mirror = false, aspect = 0;
+  let fresh = true, lastUp = 0;
+
+  // 카메라에 새 그림이 들어왔을 때만 표시해 둬요 (같은 그림을 매 프레임 GPU 로 다시 올리지 않게)
+  function watch(v) {
+    v.requestVideoFrameCallback?.(() => { if (v !== video) return; fresh = true; watch(v); });
+  }
 
   function fit() {
     if (!tex || !video) return;
@@ -65,13 +74,17 @@ export function createFacePlane() {
       mat.map = tex;
       mat.needsUpdate = true;
       aspect = 0;
+      fresh = true; lastUp = 0;
+      watch(v);
     },
     setVisible(on) { group.visible = !!on && !!video; },
     // every: 0 = 갱신 안 함, 1 = 매 프레임, n = n 프레임마다
     tick(frame, every = 1) {
       if (!tex || !video || !group.visible || every <= 0) return;
       if (frame % every !== 0) return;
-      if (video.readyState >= 2 && video.videoWidth > 0) { fit(); tex.needsUpdate = true; }
+      const now = performance.now();
+      if (now - lastUp < (fresh ? MIN_GAP_MS : video.requestVideoFrameCallback ? NO_CB_MS : MIN_GAP_MS)) return;
+      if (video.readyState >= 2 && video.videoWidth > 0) { fit(); tex.needsUpdate = true; fresh = false; lastUp = now; }
     },
     clear() {
       if (tex) tex.dispose();

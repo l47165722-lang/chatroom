@@ -3,6 +3,7 @@ import { $, $$, esc, toast, showModal, icon } from './ui.js';
 import { listDevices, MicPipeline, micErrorText } from './media.js';
 import { saveAV, saveTracking, saveGfx, GFX_PRESETS } from './settings.js';
 import { listPresets, savePreset, removePreset, MAX_PRESETS } from './presets.js';
+import { tr, LOCALE } from './i18n.js';
 
 export function initPrefs(room, signal) {
   const sig = { signal };
@@ -21,23 +22,23 @@ export function initPrefs(room, signal) {
   $$('#prefTabs button').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.pane), sig));
 
   // ---------------------------------------------------------------- 오디오 · 비디오
-  const fillSelect = (sel, list, cur, fallback) => {
-    sel.innerHTML = `<option value="">${fallback}</option>` + list.map((d, i) => `<option value="${esc(d.id)}">${esc(d.label || `${fallback.replace('기본 ', '')} ${i + 1}`)}</option>`).join('');
+  const fillSelect = (sel, list, cur, fallback, noun) => {
+    sel.innerHTML = `<option value="">${fallback}</option>` + list.map((d, i) => `<option value="${esc(d.id)}">${esc(d.label || `${noun} ${i + 1}`)}</option>`).join('');
     sel.value = list.some((d) => d.id === cur) ? cur : '';
   };
   async function renderDevices() {
     const d = await listDevices();
     const av = room.av;
-    fillSelect($('#pMic'), d.mics.filter((x) => x.id !== 'default' && x.id !== 'communications'), av.micId, '기본 마이크');
-    fillSelect($('#pCam'), d.cams, av.camId, '기본 카메라 (전면)');
+    fillSelect($('#pMic'), d.mics.filter((x) => x.id !== 'default' && x.id !== 'communications'), av.micId, tr('기본 마이크'), tr('마이크'));
+    fillSelect($('#pCam'), d.cams, av.camId, tr('기본 카메라 (전면)'), tr('카메라'));
     const canSpk = room.mixer.canPickSpeaker && d.spks.length > 0;
     $('#pSpkField').hidden = !canSpk;
-    if (canSpk) fillSelect($('#pSpk'), d.spks.filter((x) => x.id !== 'default' && x.id !== 'communications'), av.spkId, '기본 스피커');
+    if (canSpk) fillSelect($('#pSpk'), d.spks.filter((x) => x.id !== 'default' && x.id !== 'communications'), av.spkId, tr('기본 스피커'), tr('스피커'));
   }
   const gateLabel = () => {
     const av = room.av;
     $('#pGate').value = av.gate;
-    $('#pGateVal').textContent = av.gateOn ? `${Math.round(av.gate * 1000)}` : '끔';
+    $('#pGateVal').textContent = av.gateOn ? `${Math.round(av.gate * 1000)}` : tr('끔');
     $('#pGateMark').style.left = `${Math.min(100, (av.gate / 0.15) * 100)}%`;
   };
   function renderAV() {
@@ -49,8 +50,8 @@ export function initPrefs(room, signal) {
     $('#pFaces').checked = av.showFaces;
     $('#pRelay').checked = av.relayOnly;
     $('#pRelay').disabled = !room.turnAvailable;
-    $('#pMicTest').textContent = testMic ? '테스트 중지' : '마이크 테스트';
-    $('#pCamTest').textContent = previewOn ? '미리보기 끄기' : '카메라 미리보기';
+    $('#pMicTest').textContent = testMic ? tr('테스트 중지') : tr('마이크 테스트');
+    $('#pCamTest').textContent = previewOn ? tr('미리보기 끄기') : tr('카메라 미리보기');
   }
   const setAV = (patch) => { room.applyAV(patch); saveAV(room.av); renderAV(); };
 
@@ -63,7 +64,7 @@ export function initPrefs(room, signal) {
   $('#pSpatial').addEventListener('change', (e) => setAV({ spatial: e.target.checked }), sig);
   $('#pMirror').addEventListener('change', (e) => setAV({ mirror: e.target.checked }), sig);
   $('#pFaces').addEventListener('change', (e) => setAV({ showFaces: e.target.checked }), sig);
-  $('#pRelay').addEventListener('change', (e) => { setAV({ relayOnly: e.target.checked }); toast('다음 입장부터 적용돼요'); }, sig);
+  $('#pRelay').addEventListener('change', (e) => { setAV({ relayOnly: e.target.checked }); toast(tr('다음 입장부터 적용돼요')); }, sig);
 
   // 입력 레벨 미터 (마이크가 켜져 있으면 그 값, 아니면 테스트 마이크)
   const meter = () => {
@@ -75,7 +76,7 @@ export function initPrefs(room, signal) {
   const stopTest = () => { clearTimeout(testT); testMic?.stop(); testMic = null; renderAV(); };
   $('#pMicTest').addEventListener('click', async () => {
     if (testMic) { stopTest(); return; }
-    if (room.voice?.micOn) { toast('마이크가 켜져 있어요 · 말하면 막대가 움직여요'); return; }
+    if (room.voice?.micOn) { toast(tr('마이크가 켜져 있어요 · 말하면 막대가 움직여요')); return; }
     const m = new MicPipeline({ deviceId: room.av.micId, gate: room.av.gate, gateOn: room.av.gateOn });
     try {
       await m.start();
@@ -84,7 +85,7 @@ export function initPrefs(room, signal) {
       testT = setTimeout(stopTest, 15000);
       renderAV();
       renderDevices(); // 권한을 받은 뒤에는 장치 이름이 보여요
-    } catch (e) { m.stop(); toast('마이크 테스트 실패: ' + micErrorText(e), 'err'); }
+    } catch (e) { m.stop(); toast(tr('마이크 테스트 실패: ') + micErrorText(e), 'err'); }
   }, sig);
 
   const stopPreview = () => {
@@ -94,16 +95,16 @@ export function initPrefs(room, signal) {
     $('#pCamPreview').classList.remove('on');
     room.camera.release('preview');
     $('#pCamState').hidden = false;
-    $('#pCamState').textContent = '미리보기 꺼짐';
+    $('#pCamState').textContent = tr('미리보기 꺼짐');
     renderAV();
   };
   $('#pCamTest').addEventListener('click', async () => {
     if (previewOn) { stopPreview(); return; }
-    $('#pCamState').textContent = '카메라 켜는 중…';
+    $('#pCamState').textContent = tr('카메라 켜는 중…');
     try {
       const s = await room.camera.acquire('preview', room.av.camId);
       // 권한을 묻는 동안 창을 닫았으면 카메라를 켜 두지 않아요
-      if (!s || $('#prefsModal').hidden || room.destroyed) { room.camera.release('preview'); $('#pCamState').textContent = '미리보기 꺼짐'; return; }
+      if (!s || $('#prefsModal').hidden || room.destroyed) { room.camera.release('preview'); $('#pCamState').textContent = tr('미리보기 꺼짐'); return; }
       previewOn = true;
       const v = $('#pCamPreview');
       v.srcObject = s;
@@ -113,7 +114,7 @@ export function initPrefs(room, signal) {
       $('#pCamState').hidden = true;
       renderAV();
       renderDevices();
-    } catch (e) { $('#pCamState').textContent = '카메라를 켤 수 없어요: ' + micErrorText(e); }
+    } catch (e) { $('#pCamState').textContent = tr('카메라를 켤 수 없어요: ') + micErrorText(e); }
   }, sig);
 
   // ---------------------------------------------------------------- 모션 트래킹
@@ -151,22 +152,22 @@ export function initPrefs(room, signal) {
   $$('#gPreset button').forEach((b) => b.addEventListener('click', () => setGfx({ preset: b.dataset.v, ...GFX_PRESETS[b.dataset.v] }, false), sig));
   $('#gShadows').addEventListener('change', (e) => setGfx({ shadows: e.target.checked }), sig);
   $$('#gDpr button').forEach((b) => b.addEventListener('click', () => setGfx({ dpr: b.dataset.v }), sig));
-  $('#gAA').addEventListener('change', (e) => { setGfx({ aa: e.target.checked }); toast('안티앨리어싱은 다음 입장부터 적용돼요'); }, sig);
+  $('#gAA').addEventListener('change', (e) => { setGfx({ aa: e.target.checked }); toast(tr('안티앨리어싱은 다음 입장부터 적용돼요')); }, sig);
   $('#gFx').addEventListener('change', (e) => setGfx({ effects: e.target.checked }), sig);
 
   // ---------------------------------------------------------------- 프리셋
   function renderPresets() {
     const ul = $('#presetList');
     const list = listPresets();
-    ul.innerHTML = list.length ? '' : `<li class="muted empty-li">저장한 프리셋이 없어요 (최대 ${MAX_PRESETS}개)</li>`;
+    ul.innerHTML = list.length ? '' : `<li class="muted empty-li">${tr`저장한 프리셋이 없어요 (최대 ${MAX_PRESETS}개)`}</li>`;
     for (const p of list) {
       const li = document.createElement('li');
-      li.innerHTML = `<span class="nm">${esc(p.name)} <span class="muted tiny">${new Date(p.at).toLocaleDateString('ko-KR')}</span></span>
-        <span class="acts"><button type="button" class="btn small primary" data-a="apply">적용</button><button type="button" class="ibtn flat" data-a="del" title="삭제">${icon('trash', 'sm')}</button></span>`;
+      li.innerHTML = `<span class="nm">${esc(p.name)} <span class="muted tiny">${new Date(p.at).toLocaleDateString(LOCALE)}</span></span>
+        <span class="acts"><button type="button" class="btn small primary" data-a="apply">${tr('적용')}</button><button type="button" class="ibtn flat" data-a="del" title="${tr('삭제')}">${icon('trash', 'sm')}</button></span>`;
       li.querySelector('.acts').addEventListener('click', async (e) => {
         const a = e.target.closest('button')?.dataset.a;
-        if (a === 'apply') { await room.applyPreset(p); renderAll(); toast(`프리셋 '${p.name}' 적용`); }
-        if (a === 'del' && confirm(`프리셋 '${p.name}' 을(를) 지울까요?`)) { removePreset(p.name); renderPresets(); }
+        if (a === 'apply') { await room.applyPreset(p); renderAll(); toast(tr`프리셋 '${p.name}' 적용`); }
+        if (a === 'del' && confirm(tr`프리셋 '${p.name}' 을(를) 지울까요?`)) { removePreset(p.name); renderPresets(); }
       });
       ul.append(li);
     }
@@ -176,7 +177,7 @@ export function initPrefs(room, signal) {
     try {
       const p = savePreset({ name: $('#presetName').value, ...room.presetSnapshot() });
       $('#presetName').value = '';
-      toast(`프리셋 '${p.name}' 저장`);
+      toast(tr`프리셋 '${p.name}' 저장`);
       renderPresets();
     } catch (err) { toast(err.message, 'err'); }
   }, sig);

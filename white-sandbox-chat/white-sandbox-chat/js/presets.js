@@ -2,6 +2,7 @@
 // 불러올 때도 값마다 다시 검증해요 (직접 고친 localStorage 값이 앱을 깨뜨리지 않게)
 import { loadRaw, saveRaw, CAM_RANGE } from './settings.js';
 import { cleanStatus } from './emotes.js';
+import { tr } from './i18n.js';
 
 export const MAX_PRESETS = 5;
 const KEY = 'presets.v1';
@@ -41,12 +42,12 @@ export function listPresets() {
 }
 export function savePreset(p) {
   const c = clean({ ...p, at: Date.now() });
-  if (!c) throw new Error('프리셋 이름을 입력해 주세요');
+  if (!c) throw new Error(tr('프리셋 이름을 입력해 주세요'));
   const list = listPresets();
   const i = list.findIndex((x) => x.name === c.name);
   if (i >= 0) list[i] = c;
   else {
-    if (list.length >= MAX_PRESETS) throw new Error(`프리셋은 최대 ${MAX_PRESETS}개까지 저장할 수 있어요`);
+    if (list.length >= MAX_PRESETS) throw new Error(tr`프리셋은 최대 ${MAX_PRESETS}개까지 저장할 수 있어요`);
     list.push(c);
   }
   saveRaw(KEY, list);

@@ -1,5 +1,6 @@
 // 블록 도구: 실행 취소(최대 50단계) · JSON 내보내기/불러오기(검증) · 방장 전용 로컬 슬롯
 import { MAP_N, MAX_LEVEL, MAX_BLOCKS } from './world.js';
+import { tr } from './i18n.js';
 
 export const UNDO_MAX = 50;
 const KEY_RE = /^([0-9]|1[0-9]|2[0-7])_[0-3]_([0-9]|1[0-9]|2[0-7])$/; // database.rules.json 과 같은 규칙
@@ -33,9 +34,9 @@ export function exportBlocks(blocks, meta = {}) {
 
 /** 파일 내용 검증 → { map: Map(key -> color), skipped } . 형식이 틀리면 Error */
 export function parseBlocks(data) {
-  if (!data || typeof data !== 'object' || !Array.isArray(data.blocks)) throw new Error('블록 파일 형식이 아니에요');
-  if (data.v !== FILE_VERSION) throw new Error('지원하지 않는 파일 버전이에요');
-  if (data.blocks.length > MAX_BLOCKS * 2) throw new Error('블록 수가 너무 많아요');
+  if (!data || typeof data !== 'object' || !Array.isArray(data.blocks)) throw new Error(tr('블록 파일 형식이 아니에요'));
+  if (data.v !== FILE_VERSION) throw new Error(tr('지원하지 않는 파일 버전이에요'));
+  if (data.blocks.length > MAX_BLOCKS * 2) throw new Error(tr('블록 수가 너무 많아요'));
   const map = new Map();
   let skipped = 0;
   for (const b of data.blocks) {
@@ -45,7 +46,7 @@ export function parseBlocks(data) {
     if (!ok) { skipped++; continue; }
     map.set(`${ix}_${iy}_${iz}`, c.toLowerCase());
   }
-  if (map.size > MAX_BLOCKS) throw new Error(`블록은 최대 ${MAX_BLOCKS}개까지예요 (파일: ${map.size}개)`);
+  if (map.size > MAX_BLOCKS) throw new Error(tr`블록은 최대 ${MAX_BLOCKS}개까지예요 (파일: ${map.size}개)`);
   return { map, skipped };
 }
 
@@ -58,9 +59,9 @@ export function diffUpdate(code, current, next, uid) {
 }
 
 export function readJsonFile(file, maxBytes = 512 * 1024) {
-  if (!file) return Promise.reject(new Error('파일이 없어요'));
-  if (file.size > maxBytes) return Promise.reject(new Error('파일이 너무 커요 (최대 512KB)'));
-  return file.text().then((t) => { try { return JSON.parse(t); } catch { throw new Error('JSON 형식이 아니에요'); } });
+  if (!file) return Promise.reject(new Error(tr('파일이 없어요')));
+  if (file.size > maxBytes) return Promise.reject(new Error(tr('파일이 너무 커요 (최대 512KB)')));
+  return file.text().then((t) => { try { return JSON.parse(t); } catch { throw new Error(tr('JSON 형식이 아니에요')); } });
 }
 
 export function downloadJson(obj, name) {

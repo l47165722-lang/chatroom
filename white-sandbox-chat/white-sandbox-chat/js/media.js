@@ -2,6 +2,7 @@
 // - 마이크: 원본 → (Web Audio) 게이트 → 전송용 트랙. Web Audio 를 못 쓰면 원본 트랙을 그대로 보내요(폴백).
 // - 카메라: 320~480 × 240~360, 15~24fps, 전면 카메라. 영상 전송과 모션 트래킹이 같은 스트림을 함께 써요(참조 카운트).
 import { ICE_SERVERS, TURN_CREDENTIAL_URL } from './firebase-config.js';
+import { tr } from './i18n.js';
 
 export const hasMedia = () => !!navigator.mediaDevices?.getUserMedia;
 export const canShareScreen = () => !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -20,10 +21,10 @@ export async function listDevices() {
 }
 
 export function micErrorText(e) {
-  if (e?.name === 'NotAllowedError') return '브라우저 주소창의 자물쇠 아이콘에서 권한을 허용해 주세요';
-  if (e?.name === 'NotFoundError' || e?.name === 'OverconstrainedError') return '장치를 찾을 수 없어요 (설정에서 다른 장치를 골라 보세요)';
-  if (e?.name === 'NotReadableError') return '다른 앱이 장치를 사용 중이에요';
-  if (e?.name === 'SecurityError') return 'HTTPS 주소에서만 사용할 수 있어요';
+  if (e?.name === 'NotAllowedError') return tr('브라우저 주소창의 자물쇠 아이콘에서 권한을 허용해 주세요');
+  if (e?.name === 'NotFoundError' || e?.name === 'OverconstrainedError') return tr('장치를 찾을 수 없어요 (설정에서 다른 장치를 골라 보세요)');
+  if (e?.name === 'NotReadableError') return tr('다른 앱이 장치를 사용 중이에요');
+  if (e?.name === 'SecurityError') return tr('HTTPS 주소에서만 사용할 수 있어요');
   return e?.message || String(e);
 }
 
@@ -116,9 +117,11 @@ export class MicPipeline {
 }
 
 // ---------------------------------------------------------------- 카메라 (영상 전송 · 트래킹 공용)
+// 휴대폰은 화면에 작게 보이는 데다 영상 인코딩 · 트래킹까지 함께 해서 더 가볍게 찍어요
+const phone = matchMedia('(pointer: coarse)').matches;
 export const CAM_CONSTRAINTS = {
-  width: { ideal: 480, max: 480 }, height: { ideal: 360, max: 360 },
-  frameRate: { ideal: 20, max: 24 },
+  width: { ideal: phone ? 320 : 480, max: 480 }, height: { ideal: phone ? 240 : 360, max: 360 },
+  frameRate: { ideal: phone ? 15 : 20, max: 24 },
 };
 
 export class CameraSource {
@@ -136,7 +139,7 @@ export class CameraSource {
   get active() { return !!this.track && this.track.readyState === 'live'; }
 
   async acquire(user, deviceId = this.deviceId) {
-    if (!hasMedia()) throw new Error('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)');
+    if (!hasMedia()) throw new Error(tr('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)'));
     this.users.add(user);
     if (this.active && deviceId === this.deviceId) return this.stream;
     if (this.pending) return this.pending;

@@ -8,18 +8,19 @@ import { avatarModel, avatarUrl, loadModel, fitModel, isCustomId, customAvatarUr
 import { createPoseState, stepPose, vrmBoneRig, guessBoneRig, mergeFrames } from './posing.js';
 import { emoteById, emoteFrame, sitFrame, lieFrame } from './emotes.js';
 import { createFacePlane } from './facecam.js';
+import { tr } from './i18n.js';
 
 export const AVATAR_COLORS = [
   '#ffb3c7', '#ff9aa2', '#ffc8a8', '#ffd59e', '#fff09e', '#bdf2c0',
   '#9fd8cf', '#a8e6ff', '#9db8ff', '#c7c2ff', '#e5c7ff', '#ffffff',
 ];
 export const EAR_TYPES = [
-  { id: 'none', label: '없음' }, { id: 'cat', label: '고양이' }, { id: 'bunny', label: '토끼' },
-  { id: 'bear', label: '곰' }, { id: 'mouse', label: '쥐' }, { id: 'fox', label: '여우' },
+  { id: 'none', label: tr('없음') }, { id: 'cat', label: tr('고양이') }, { id: 'bunny', label: tr('토끼') },
+  { id: 'bear', label: tr('곰') }, { id: 'mouse', label: tr('쥐') }, { id: 'fox', label: tr('여우') },
 ];
 export const ACC_TYPES = [
-  { id: 'none', label: '없음' }, { id: 'ribbon', label: '리본' }, { id: 'beanie', label: '비니' },
-  { id: 'sprout', label: '새싹' }, { id: 'flower', label: '꽃' }, { id: 'cap', label: '캡모자' },
+  { id: 'none', label: tr('없음') }, { id: 'ribbon', label: tr('리본') }, { id: 'beanie', label: tr('비니') },
+  { id: 'sprout', label: tr('새싹') }, { id: 'flower', label: tr('꽃') }, { id: 'cap', label: tr('캡모자') },
 ];
 export const DEFAULT_PROFILE = { nickname: '', color: '#a8e6ff', ears: 'cat', acc: 'ribbon', model: 'mini' };
 
@@ -405,13 +406,13 @@ export function createAvatar(profile = DEFAULT_PROFILE) {
       if (shared) {
         // 공유 저장소: 주인 uid + 파일 id 로만 주소를 만들어요 (임의 URL 은 받지 않아요)
         const r = await sharedAvatarUrl(api.owner, id, fmtHint);
-        if (!r) throw new Error('공유 아바타를 불러올 수 없어요');
+        if (!r) throw new Error(tr('공유 아바타를 불러올 수 없어요'));
         url = r.url; isVrm = r.fmt === 'vrm';
       } else {
         url = custom ? await customAvatarUrl(id) : avatarUrl(info);
         if (custom) isVrm = (await getFileMeta(id))?.fmt === 'vrm';
       }
-      if (!url) throw new Error('내 파일을 찾을 수 없어요 (이 기기에 저장된 파일만 보여요)');
+      if (!url) throw new Error(tr('내 파일을 찾을 수 없어요 (이 기기에 저장된 파일만 보여요)'));
       if (token !== modelToken) return;
       if (isVrm) {
         const { vrm } = await loadVrm(url);

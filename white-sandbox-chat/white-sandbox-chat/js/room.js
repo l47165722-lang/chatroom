@@ -14,8 +14,9 @@ import { AudioMixer } from './spatial.js';
 import { CameraSource, resolveIceServers, hasTurn, micErrorText, hasMedia } from './media.js';
 import { ScreenShare } from './screen.js';
 import { Tracker } from './tracking.js';
+import { Joystick } from './joystick.js';
 import { ChatBox, ChatThrottle, throttleMessage } from './chatbox.js';
-import { EMOTES, REACTIONS, emoteById, reactionById, parseCommand, STATUS_PRESETS, cleanStatus, ReactionFX } from './emotes.js';
+import { EMOTES, REACTIONS, emoteById, reactionById, parseCommand, STATUS_PRESETS, statusText, cleanStatus, ReactionFX } from './emotes.js';
 import { encodePose, decodePose } from './posing.js';
 import { UndoStack, exportBlocks, parseBlocks, diffUpdate, readJsonFile, downloadJson } from './blocktools.js';
 import { initPrefs } from './prefs-ui.js';
@@ -26,12 +27,13 @@ import {
   loadTracking, saveTracking, loadGfx, saveGfx, resolveGfx, saveAV, loadBlockSlots, saveBlockSlots, BLOCK_SLOTS,
 } from './settings.js';
 import { isCustomId, getActiveMap, setActiveMap, getFileUrl, getFileMeta, bus as libBus } from './library.js';
+import { tr, LOCALE } from './i18n.js';
 
 const SPEED = 3.3;
 const BUBBLE_MS = 6000;
 const POS_INTERVAL = 100;
 const HOST_GRACE_MS = 12000; // 방장이 사라진 뒤(새로고침·네트워크 끊김) 돌아올 때까지 기다려 주는 시간
-const CHAT_PLACEHOLDER = 'Enter 를 눌러 채팅';
+const CHAT_PLACEHOLDER = tr('Enter 를 눌러 채팅');
 const CHAT_HISTORY = 50; // 입장할 때 불러오는 최근 메시지 수
 const R = 0.28; // 몸 반지름 (충돌)
 const TERMINAL_V = 22;
@@ -79,7 +81,8 @@ export class Room {
     this.bansUnsub = null;
     this.ac = new AbortController();
     this.keys = new Set();
-    this.dpad = new Set();
+    this.stick = null; // 모바일 조이스틱 (bindUI)
+    this.perf = { ms: 0, n: 0, base: 0, scale: 1 };
     this.clickTarget = null;
     this.buildOn = false;
     this.buildMode = 'place';
@@ -173,7 +176,7 @@ export class Room {
   async enter() {
     const { code, uid } = this;
     const rs = await get(this.r(`rooms/${code}`));
-    if (!rs.exists()) throw new Error('방이 존재하지 않아요');
+    if (!rs.exists()) throw new Error(tr('방이 존재하지 않아요'));
     this.meta = rs.val();
 
     this.world = createWorld($('#scene'), this.meta.theme, { onLoading: (on) => this.setMapLoading(on), gfx: resolveGfx(this.gfx) });
@@ -244,7 +247,7 @@ export class Room {
     this.subscribe();
     this.applyMap();
     this.joinTs = Date.now();
-    this.chat.sys('방에 입장했어요. 방 번호를 친구에게 알려 주세요.');
+    this.chat.sys(tr('방에 입장했어요. 방 번호를 친구에게 알려 주세요.'));
     this.last = performance.now();
     this.raf = requestAnimationFrame((t) => this.loop(t));
   }
@@ -275,7 +278,7 @@ export class Room {
     let tries = [];
     if (members) {
       const free = all.filter((i) => !(seats[i] && members[seats[i]]?.seat === i));
-      if (!free.length || Object.keys(members).length >= max) { this.disarmDisconnect(); throw new Error('방이 가득 찼어요'); }
+      if (!free.length || Object.keys(members).length >= max) { this.disarmDisconnect(); throw new Error(tr('방이 가득 찼어요')); }
       // 아무도 없던 방에 들어가면 지난 대화를 비워요 (방장 본인은 그대로 이어서 볼 수 있어요)
       const wipe = !Object.keys(members).length && this.meta.hostUid !== uid;
       tries = free.slice(0, 4).map((i) => [i, wipe]);
@@ -288,7 +291,7 @@ export class Room {
       try { await update(this.r(''), u); return; } catch (e) { if (!isDenied(e)) throw e; } // 그 사이 자리를 뺏겼으면 다음 자리
     }
     this.disarmDisconnect();
-    throw new Error('입장이 거부되었어요 (차단·잠금 상태이거나 방이 가득 찼어요)');
+    throw new Error(tr('입장이 거부되었어요 (차단·잠금 상태이거나 방이 가득 찼어요)'));
   }
 
   // 나갈 때 함께 지울 내 흔적. left 는 '방금까지 있던 사람' 표시라 잠긴 방에도 1분 안에는 돌아올 수 있어요
@@ -311,10 +314,10 @@ export class Room {
     const { code, uid } = this;
 
     this.listen(this.r(`rooms/${code}`), 'value', (s) => {
-      if (!s.exists()) { if (!this.leaving) this.exit('방장이 나가 방이 닫혔어요', true); return; }
+      if (!s.exists()) { if (!this.leaving) this.exit(tr('방장이 나가 방이 닫혔어요'), true); return; }
       const prev = this.meta;
       this.meta = s.val();
-      if (prev && prev.hostUid !== this.meta.hostUid && this.meta.hostUid === uid) toast('방장 권한을 받았어요');
+      if (prev && prev.hostUid !== this.meta.hostUid && this.meta.hostUid === uid) toast(tr('방장 권한을 받았어요'));
       if (prev) this.announceChanges(prev, this.meta);
       this.applyTheme();
       this.syncModSubs();
@@ -330,8 +333,8 @@ export class Room {
       const prev = this.mods;
       this.mods = s.val() || {};
       const was = !!prev[uid], now = !!this.mods[uid];
-      if (!was && now) toast('모더레이터로 임명되었어요');
-      if (was && !now) setTimeout(() => { if (!this.leaving && !this.isHost && !this.mods[uid]) toast('모더레이터 권한이 해제되었어요'); }, 500);
+      if (!was && now) toast(tr('모더레이터로 임명되었어요'));
+      if (was && !now) setTimeout(() => { if (!this.leaving && !this.isHost && !this.mods[uid]) toast(tr('모더레이터 권한이 해제되었어요')); }, 500);
       this.syncModSubs();
       this.refreshRoles();
       this.renderTop();
@@ -346,8 +349,8 @@ export class Room {
       this.members = s.val() || {};
       if (!this.joinedAt && this.members[uid]?.joinedAt) this.joinedAt = this.members[uid].joinedAt;
       if (this.membersLoaded) {
-        for (const id of Object.keys(this.members)) if (!prev[id] && id !== uid) this.chat.sys(`${this.members[id].name} 님이 들어왔어요`, 'join');
-        for (const id of Object.keys(prev)) if (!this.members[id] && id !== uid) this.chat.sys(`${prev[id].name} 님이 나갔어요`, 'leave');
+        for (const id of Object.keys(this.members)) if (!prev[id] && id !== uid) this.chat.sys(tr`${this.members[id].name} 님이 들어왔어요`, 'join');
+        for (const id of Object.keys(prev)) if (!this.members[id] && id !== uid) this.chat.sys(tr`${prev[id].name} 님이 나갔어요`, 'leave');
       }
       this.membersLoaded = true;
       if (!this.members[uid]) this.onSelfRemoved();
@@ -425,7 +428,7 @@ export class Room {
     this.listen(this.r(`bans/${code}/${uid}`), 'value', (s) => {
       if (!s.exists()) return;
       this.kicked = 'ban';
-      this.exit('차단되어 퇴장했어요');
+      this.exit(tr('차단되어 퇴장했어요'));
     });
     this.syncModSubs();
 
@@ -433,7 +436,7 @@ export class Room {
       if (!s.exists()) return;
       const k = s.val();
       this.kicked = k.ban ? 'ban' : 'kick';
-      this.exit(k.ban ? '강퇴·차단되었어요' : '강퇴되었어요');
+      this.exit(k.ban ? tr('강퇴·차단되었어요') : tr('강퇴되었어요'));
     });
 
     // 네트워크가 잠깐 끊겼다 돌아오면 다시 참여자로 등록
@@ -445,12 +448,12 @@ export class Room {
 
   // 방 설정이 바뀌면 채팅창에 알려 줘요
   announceChanges(a, b) {
-    if ((a.desc || '') !== (b.desc || '') && b.desc) this.chat.sys(`방 소개 · ${b.desc}`);
-    if (!!a.locked !== !!b.locked) this.chat.sys(b.locked ? '입장이 제한되었어요' : '입장 제한이 풀렸어요');
-    if (!!a.chatLocked !== !!b.chatLocked) this.chat.sys(b.chatLocked ? '채팅이 잠겼어요 (방장·모더레이터만 가능)' : '채팅이 열렸어요');
-    if (!!a.buildLocked !== !!b.buildLocked) this.chat.sys(b.buildLocked ? '블록 편집이 잠겼어요' : '블록 편집이 열렸어요');
-    if (!!a.shareLocked !== !!b.shareLocked) this.chat.sys(b.shareLocked ? '화면 공유가 잠겼어요 (방장·모더레이터만 가능)' : '화면 공유가 열렸어요');
-    if (a.title !== b.title) this.chat.sys(`방 제목이 '${b.title}'(으)로 바뀌었어요`);
+    if ((a.desc || '') !== (b.desc || '') && b.desc) this.chat.sys(tr`방 소개 · ${b.desc}`);
+    if (!!a.locked !== !!b.locked) this.chat.sys(b.locked ? tr('입장이 제한되었어요') : tr('입장 제한이 풀렸어요'));
+    if (!!a.chatLocked !== !!b.chatLocked) this.chat.sys(b.chatLocked ? tr('채팅이 잠겼어요 (방장·모더레이터만 가능)') : tr('채팅이 열렸어요'));
+    if (!!a.buildLocked !== !!b.buildLocked) this.chat.sys(b.buildLocked ? tr('블록 편집이 잠겼어요') : tr('블록 편집이 열렸어요'));
+    if (!!a.shareLocked !== !!b.shareLocked) this.chat.sys(b.shareLocked ? tr('화면 공유가 잠겼어요 (방장·모더레이터만 가능)') : tr('화면 공유가 열렸어요'));
+    if (a.title !== b.title) this.chat.sys(tr`방 제목이 '${b.title}'(으)로 바뀌었어요`);
   }
 
   async onSelfRemoved() {
@@ -492,7 +495,7 @@ export class Room {
         return;
       } catch {
         if (this.leaving) return;
-        if (n >= 2) { this.exit('연결이 끊겨 방에서 나왔어요'); return; }
+        if (n >= 2) { this.exit(tr('연결이 끊겨 방에서 나왔어요')); return; }
         await new Promise((r) => setTimeout(r, 1000));
         if (this.leaving) return;
       }
@@ -608,7 +611,7 @@ export class Room {
     a.tagSig = sig;
     const mic = a.mic ? `<span class="mic ${a.sp ? 'speaking' : ''}">${icon('mic', 'sm')}</span>` : '';
     const cam = (id === this.uid ? this.videoOn : a.cam) ? `<span class="cam">${icon('video', 'sm')}</span>` : '';
-    const st = a.st ? `<span class="stat">${esc(a.st)}</span>` : '';
+    const st = a.st ? `<span class="stat">${esc(statusText(a.st))}</span>` : '';
     a.nameEl.className = 'nametag' + (id === this.uid ? ' me' : '') + (a.sp ? ' talking' : '');
     a.nameEl.innerHTML = `${photoChip(id, a.name, a.color, 'sm')}${this.roleIcon(id)}${esc(a.name)}${st}${mic}${cam}`;
   }
@@ -647,7 +650,7 @@ export class Room {
     this.unstick(); // 새 소품에 끼지 않도록
     this.clickTarget = null;
     this.world.marker.visible = false;
-    toast(`맵이 '${THEMES.find((x) => x.id === t)?.label || t}'(으)로 바뀌었어요`);
+    toast(tr`맵이 '${THEMES.find((x) => x.id === t)?.label || t}'(으)로 바뀌었어요`);
   }
 
   // 지금 위치가 고체 안이면 위로 올리거나 가까운 빈 자리로 옮겨요
@@ -672,7 +675,7 @@ export class Room {
       if (!id) { await this.world.setCustomMap(null); return; }
       const url = await getFileUrl(id);
       if (tok !== this.mapTok || this.destroyed) return;
-      if (!url) { setActiveMap(null); toast('저장된 맵 파일을 찾을 수 없어요', 'err'); return; }
+      if (!url) { setActiveMap(null); toast(tr('저장된 맵 파일을 찾을 수 없어요'), 'err'); return; }
       const ok = await this.world.setCustomMap(url);
       if (!ok || tok !== this.mapTok || this.destroyed) return;
       this.standUp(true);
@@ -680,11 +683,11 @@ export class Room {
       this.me.x = spot.x; this.me.z = spot.z; this.me.y = spot.y; this.posDirty = true;
       this.clickTarget = null;
       const meta = await getFileMeta(id);
-      toast(`내 맵 '${meta?.name || '맵'}' 적용 · 나에게만 보여요`);
+      toast(tr`내 맵 '${meta?.name || tr('맵')}' 적용 · 나에게만 보여요`);
     } catch (e) {
       if (tok !== this.mapTok || this.destroyed) return;
       console.warn('[map]', e);
-      toast('맵을 불러오지 못했어요: ' + (e?.message || e), 'err');
+      toast(tr('맵을 불러오지 못했어요: ') + (e?.message || e), 'err');
       setActiveMap(null);
     }
   }
@@ -705,9 +708,9 @@ export class Room {
     const color = safeColor(this.members[msg.uid]?.color, '#999999');
     const mine = msg.uid === this.uid;
     const nick = this.profile.nickname;
-    const mention = !mine && !!nick && msg.text.includes('@' + nick);
-    this.chat.message(msg, { color, nameColor: shadeText(color), mine, mention });
     const fresh = !msg.ts || Date.now() - msg.ts < 15000;
+    const mention = !mine && !!nick && msg.text.includes('@' + nick);
+    this.chat.message(msg, { color, nameColor: shadeText(color), mine, mention, fresh });
     if (fresh && this.joinTs) this.showBubble(msg.uid, msg.text);
   }
   get chatBlocked() { return !!this.meta?.chatLocked && !this.canMod; }
@@ -717,7 +720,7 @@ export class Room {
     // '/heart', '/wave' 같은 명령은 채팅 대신 리액션 · 이모트로
     const cmd = parseCommand(text);
     if (cmd) { if (cmd.kind === 'reaction') this.react(cmd.id); else this.emote(cmd.id); return; }
-    if (this.chatBlocked) { toast('채팅이 잠겨 있어요', 'err'); return; }
+    if (this.chatBlocked) { toast(tr('채팅이 잠겨 있어요'), 'err'); return; }
     const r = this.throttle.check(text);
     if (!r.ok) { toast(throttleMessage(r), 'err'); return; }
     this.throttle.record(text);
@@ -729,15 +732,15 @@ export class Room {
         [`chatRate/${this.code}/${this.uid}`]: serverTimestamp(),
       });
     } catch (e) {
-      toast(/permission/i.test(e.message) ? '메시지를 너무 빨리 보내고 있어요 · 잠시 뒤에 보내 주세요' : '전송 실패: ' + e.message, 'err');
+      toast(/permission/i.test(e.message) ? tr('메시지를 너무 빨리 보내고 있어요 · 잠시 뒤에 보내 주세요') : tr('전송 실패: ') + e.message, 'err');
     }
   }
 
   // ---------------------------------------------------------------- 권한 기능
   async kick(target, ban) {
     if (!this.canKickTarget(target)) return;
-    const name = this.members[target]?.name || '참여자';
-    if (!confirm(ban ? `${name} 님을 강퇴하고 재입장을 차단할까요?` : `${name} 님을 강퇴할까요?`)) return;
+    const name = this.members[target]?.name || tr('참여자');
+    if (!confirm(ban ? tr`${name} 님을 강퇴하고 재입장을 차단할까요?` : tr`${name} 님을 강퇴할까요?`)) return;
     const c = this.code;
     const u = {
       [`members/${c}/${target}`]: null,
@@ -749,21 +752,21 @@ export class Room {
     try {
       await update(this.r(''), u);
       if (this.screen?.sharerUid === target) await remove(this.r(`screen/${c}`)).catch(() => {});
-      toast(ban ? `${name} 님을 강퇴·차단했어요` : `${name} 님을 강퇴했어요`);
-    } catch (e) { toast('실패: ' + e.message, 'err'); }
+      toast(ban ? tr`${name} 님을 강퇴·차단했어요` : tr`${name} 님을 강퇴했어요`);
+    } catch (e) { toast(tr('실패: ') + e.message, 'err'); }
   }
   async delegate(target) {
     if (!this.isHost || !this.members[target]) return;
     const name = this.members[target].name;
-    if (!confirm(`${name} 님에게 방장 권한을 넘길까요?\n나는 일반 참여자가 돼요.`)) return;
+    if (!confirm(tr`${name} 님에게 방장 권한을 넘길까요?\n나는 일반 참여자가 돼요.`)) return;
     try {
       await update(this.r(''), {
         [`rooms/${this.code}/hostUid`]: target,
         [`rooms/${this.code}/hostName`]: name,
         [`mods/${this.code}/${target}`]: null,
       });
-      toast(`${name} 님이 새 방장이 되었어요`);
-    } catch (e) { toast('실패: ' + e.message, 'err'); }
+      toast(tr`${name} 님이 새 방장이 되었어요`);
+    } catch (e) { toast(tr('실패: ') + e.message, 'err'); }
   }
   async setMod(target, on) {
     if (!this.isHost || target === this.uid || !this.members[target]) return;
@@ -771,20 +774,20 @@ export class Room {
     try {
       if (on) await set(this.r(`mods/${this.code}/${target}`), true);
       else await remove(this.r(`mods/${this.code}/${target}`));
-      toast(on ? `${name} 님을 모더레이터로 임명했어요` : `${name} 님의 모더레이터 권한을 해제했어요`);
-    } catch (e) { toast('실패: ' + e.message, 'err'); }
+      toast(on ? tr`${name} 님을 모더레이터로 임명했어요` : tr`${name} 님의 모더레이터 권한을 해제했어요`);
+    } catch (e) { toast(tr('실패: ') + e.message, 'err'); }
   }
   async unban(target) {
-    try { await remove(this.r(`bans/${this.code}/${target}`)); toast('차단을 해제했어요'); } catch (e) { toast('실패: ' + e.message, 'err'); }
+    try { await remove(this.r(`bans/${this.code}/${target}`)); toast(tr('차단을 해제했어요')); } catch (e) { toast(tr('실패: ') + e.message, 'err'); }
   }
   async setRoom(patch) {
-    try { await update(this.r(`rooms/${this.code}`), patch); return true; } catch (e) { toast('실패: ' + e.message, 'err'); this.renderSettings(); return false; }
+    try { await update(this.r(`rooms/${this.code}`), patch); return true; } catch (e) { toast(tr('실패: ') + e.message, 'err'); this.renderSettings(); return false; }
   }
   async closeRoom() {
     if (!this.isHost) return;
-    if (!confirm('이 방을 닫을까요? 모든 참여자가 나가게 되고 되돌릴 수 없어요.')) return;
+    if (!confirm(tr('이 방을 닫을까요? 모든 참여자가 나가게 되고 되돌릴 수 없어요.'))) return;
     showModal('settingsModal', false);
-    this.leave('방을 닫았어요', false, true);
+    this.leave(tr('방을 닫았어요'), false, true);
   }
 
   // 권한에 따라 채팅·블록 입력을 잠그거나 풀어요
@@ -792,10 +795,10 @@ export class Room {
     const input = $('#chatInput');
     const blocked = this.chatBlocked;
     input.disabled = blocked;
-    input.placeholder = blocked ? '채팅이 잠겨 있어요' : CHAT_PLACEHOLDER;
+    input.placeholder = blocked ? tr('채팅이 잠겨 있어요') : CHAT_PLACEHOLDER;
     if (blocked && document.activeElement === input) input.blur();
     if (this.buildBlocked && this.buildOn) this.toggleBuild();
-    $('#buildBtn').title = this.buildBlocked ? '블록 편집이 잠겨 있어요' : '블록 모드 (B)';
+    $('#buildBtn').title = this.buildBlocked ? tr('블록 편집이 잠겨 있어요') : tr('블록 모드 (B)');
     $('#buildBtn').classList.toggle('locked', this.buildBlocked);
     this.screen?.render();
   }
@@ -829,7 +832,7 @@ export class Room {
 
   async onBuildTap(hit) {
     if (!hit) return;
-    if (this.buildBlocked) { toast('블록 편집이 잠겨 있어요', 'err'); return; }
+    if (this.buildBlocked) { toast(tr('블록 편집이 잠겨 있어요'), 'err'); return; }
     if (this.buildMode === 'place') {
       let cell = null;
       if (hit.type === 'tile') cell = { ix: hit.ix, iy: this.world.columnHeight(hit.ix, hit.iz), iz: hit.iz };
@@ -839,11 +842,11 @@ export class Room {
         else cell = { ix: hit.ix + Math.round(n.x), iy: hit.iy, iz: hit.iz + Math.round(n.z) };
       }
       if (!cell) return;
-      if (cell.ix < 0 || cell.iz < 0 || cell.ix >= MAP_N || cell.iz >= MAP_N || cell.iy >= MAX_LEVEL) { toast(`최대 ${MAX_LEVEL}층까지 쌓을 수 있어요`); return; }
+      if (cell.ix < 0 || cell.iz < 0 || cell.ix >= MAP_N || cell.iz >= MAP_N || cell.iy >= MAX_LEVEL) { toast(tr`최대 ${MAX_LEVEL}층까지 쌓을 수 있어요`); return; }
       const key = `${cell.ix}_${cell.iy}_${cell.iz}`;
       if (this.world.blocks.has(key)) return;
-      if (this.world.blocks.size >= MAX_BLOCKS) { toast('블록이 너무 많아요'); return; }
-      if (this.cellHitsAvatar(cell)) { toast('아바타가 있는 자리에는 놓을 수 없어요'); return; }
+      if (this.world.blocks.size >= MAX_BLOCKS) { toast(tr('블록이 너무 많아요')); return; }
+      if (this.cellHitsAvatar(cell)) { toast(tr('아바타가 있는 자리에는 놓을 수 없어요')); return; }
       await this.writeBlock(key, this.blockColor);
     } else if (hit.type === 'block') {
       await this.writeBlock(hit.key, this.buildMode === 'paint' ? this.blockColor : null);
@@ -852,38 +855,38 @@ export class Room {
 
   // 실행 취소: 내가 한 변경을 거꾸로 (그 사이 다른 사람이 바꾼 칸은 건너뛰어요)
   async undoBlock() {
-    if (this.buildBlocked) { toast('블록 편집이 잠겨 있어요', 'err'); return; }
+    if (this.buildBlocked) { toast(tr('블록 편집이 잠겨 있어요'), 'err'); return; }
     const op = this.undo.pop();
-    if (!op) { toast('되돌릴 블록 작업이 없어요'); return; }
+    if (!op) { toast(tr('되돌릴 블록 작업이 없어요')); return; }
     const cur = this.world.blocks.get(op.key)?.c ?? null;
-    if (cur !== op.after) { toast('다른 사람이 바꾼 블록이라 건너뛰었어요'); return; }
+    if (cur !== op.after) { toast(tr('다른 사람이 바꾼 블록이라 건너뛰었어요')); return; }
     if (op.before) {
       const [ix, iy, iz] = op.key.split('_').map(Number);
-      if (!cur && this.world.blocks.size >= MAX_BLOCKS) { toast('블록이 너무 많아요'); return; }
-      if (!cur && this.cellHitsAvatar({ ix, iy, iz })) { toast('아바타가 있는 자리라 되돌릴 수 없어요'); this.undo.push(op); return; }
+      if (!cur && this.world.blocks.size >= MAX_BLOCKS) { toast(tr('블록이 너무 많아요')); return; }
+      if (!cur && this.cellHitsAvatar({ ix, iy, iz })) { toast(tr('아바타가 있는 자리라 되돌릴 수 없어요')); this.undo.push(op); return; }
     }
-    if (await this.writeBlock(op.key, op.before, false)) toast(`되돌렸어요 (남은 ${this.undo.size}단계)`);
+    if (await this.writeBlock(op.key, op.before, false)) toast(tr`되돌렸어요 (남은 ${this.undo.size}단계)`);
   }
 
   // JSON 내보내기 / 불러오기 · 방장 슬롯
   openBlockFiles() {
     this.renderBlockSlots();
-    $('#blockImportHint').textContent = this.canMod ? '불러오면 지금 방의 블록이 파일 내용으로 바뀌어요.' : '불러오기는 방장 · 모더레이터만 할 수 있어요. 내보내기는 누구나 가능해요.';
+    $('#blockImportHint').textContent = this.canMod ? tr('불러오면 지금 방의 블록이 파일 내용으로 바뀌어요.') : tr('불러오기는 방장 · 모더레이터만 할 수 있어요. 내보내기는 누구나 가능해요.');
     $('#blockImportLabel').classList.toggle('locked', !this.canMod);
     $('#blockImport').disabled = !this.canMod;
     showModal('blockModal');
   }
   async applyBlockMap(map, label) {
-    if (!this.canMod) { toast('블록 불러오기는 방장 · 모더레이터만 할 수 있어요', 'err'); return; }
+    if (!this.canMod) { toast(tr('블록 불러오기는 방장 · 모더레이터만 할 수 있어요'), 'err'); return; }
     const u = diffUpdate(this.code, this.world.blocks, map, this.uid);
     const n = Object.keys(u).length;
-    if (!n) { toast('바뀐 블록이 없어요'); return; }
-    if (!confirm(`${label}: 블록 ${map.size}개로 바꿀까요? (바뀌는 칸 ${n}개)`)) return;
+    if (!n) { toast(tr('바뀐 블록이 없어요')); return; }
+    if (!confirm(tr`${label}: 블록 ${map.size}개로 바꿀까요? (바뀌는 칸 ${n}개)`)) return;
     try {
       await update(this.r(''), u);
       this.undo.clear();
-      toast(`블록 ${map.size}개를 불러왔어요`);
-    } catch (e) { toast('불러오기 실패: ' + e.message, 'err'); }
+      toast(tr`블록 ${map.size}개를 불러왔어요`);
+    } catch (e) { toast(tr('불러오기 실패: ') + e.message, 'err'); }
   }
   renderBlockSlots() {
     const ul = $('#blockSlots');
@@ -892,22 +895,22 @@ export class Room {
     for (let i = 0; i < BLOCK_SLOTS; i++) {
       const s = slots[i];
       const li = document.createElement('li');
-      li.innerHTML = `<span class="nm">슬롯 ${i + 1} <span class="muted tiny">${s ? `${s.blocks.length}개 · ${esc(new Date(s.at).toLocaleString('ko-KR'))}` : '비어 있음'}</span></span>
-        <span class="acts"><button type="button" class="btn small" data-a="save" ${this.isHost ? '' : 'disabled'}>저장</button><button type="button" class="btn small" data-a="load" ${this.isHost && s ? '' : 'disabled'}>불러오기</button><button type="button" class="ibtn flat" data-a="del" title="비우기" ${s ? '' : 'disabled'}>${icon('trash', 'sm')}</button></span>`;
+      li.innerHTML = `<span class="nm">${tr`슬롯 ${i + 1}`} <span class="muted tiny">${s ? tr`${s.blocks.length}개 · ${esc(new Date(s.at).toLocaleString(LOCALE))}` : tr('비어 있음')}</span></span>
+        <span class="acts"><button type="button" class="btn small" data-a="save" ${this.isHost ? '' : 'disabled'}>${tr('저장')}</button><button type="button" class="btn small" data-a="load" ${this.isHost && s ? '' : 'disabled'}>${tr('불러오기')}</button><button type="button" class="ibtn flat" data-a="del" title="${tr('비우기')}" ${s ? '' : 'disabled'}>${icon('trash', 'sm')}</button></span>`;
       li.querySelector('.acts').onclick = async (e) => {
         const a = e.target.closest('button')?.dataset.a;
         if (!a) return;
         const cur = loadBlockSlots();
         if (a === 'save') {
           if (!this.isHost) return;
-          if (cur[i] && !confirm(`슬롯 ${i + 1}을(를) 덮어쓸까요?`)) return;
+          if (cur[i] && !confirm(tr`슬롯 ${i + 1}을(를) 덮어쓸까요?`)) return;
           const data = exportBlocks(this.world.blocks, { theme: normalizeTheme(this.meta?.theme) });
           cur[i] = { at: Date.now(), v: data.v, blocks: data.blocks };
           saveBlockSlots(cur);
-          toast(`슬롯 ${i + 1}에 저장했어요`);
+          toast(tr`슬롯 ${i + 1}에 저장했어요`);
         } else if (a === 'load' && cur[i]) {
-          try { const { map } = parseBlocks({ v: cur[i].v || 1, blocks: cur[i].blocks }); await this.applyBlockMap(map, `슬롯 ${i + 1}`); } catch (err) { toast(err.message, 'err'); }
-        } else if (a === 'del' && confirm(`슬롯 ${i + 1}을(를) 비울까요?`)) {
+          try { const { map } = parseBlocks({ v: cur[i].v || 1, blocks: cur[i].blocks }); await this.applyBlockMap(map, tr`슬롯 ${i + 1}`); } catch (err) { toast(err.message, 'err'); }
+        } else if (a === 'del' && confirm(tr`슬롯 ${i + 1}을(를) 비울까요?`)) {
           cur[i] = null;
           saveBlockSlots(cur);
         }
@@ -973,7 +976,7 @@ export class Room {
     if (a) { a.bubbleBox.innerHTML = ''; a.av.setSpeaking(a.sp && !on); }
     this.refreshFace(id);
     this.renderPeople();
-    toast(on ? '이 사람을 내 화면에서 숨겼어요 (채팅 · 말풍선 · 목소리 · 얼굴)' : '숨기기를 해제했어요');
+    toast(on ? tr('이 사람을 내 화면에서 숨겼어요 (채팅 · 말풍선 · 목소리 · 얼굴)') : tr('숨기기를 해제했어요'));
   }
   report(id) {
     const m = this.members[id];
@@ -986,17 +989,17 @@ export class Room {
     if (!m) return;
     const menu = $('#avatarMenu');
     const me = id === this.uid;
-    let html = `<div class="h">${this.roleIcon(id)}${esc(m.name)}${me ? ' <small>(나)</small>' : ''}</div>`;
-    if (me) html += `<button data-a="jump">${icon('up', 'sm')}점프</button><button data-a="emote">${icon('smile', 'sm')}이모트</button><button data-a="profile">${icon('pencil', 'sm')}프로필 수정</button>`;
+    let html = `<div class="h">${this.roleIcon(id)}${esc(m.name)}${me ? ` <small>${tr('(나)')}</small>` : ''}</div>`;
+    if (me) html += `<button data-a="jump">${icon('up', 'sm')}${tr('점프')}</button><button data-a="emote">${icon('smile', 'sm')}${tr('이모트')}</button><button data-a="profile">${icon('pencil', 'sm')}${tr('프로필 수정')}</button>`;
     else {
       const v = this.volOf(id);
-      html += `<div class="menu-vol"><button data-a="mute" class="${v.m ? 'on' : ''}" title="${v.m ? '음소거 해제' : '음소거'}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button><input type="range" min="0" max="200" step="5" value="${Math.round(v.v * 100)}" aria-label="${esc(m.name)} 볼륨"><b>${Math.round(v.v * 100)}%</b></div>`;
-      html += `<button data-a="mention">${icon('chat', 'sm')}말 걸기</button><button data-a="goto">${icon('walk', 'sm')}옆으로 가기</button>`;
+      html += `<div class="menu-vol"><button data-a="mute" class="${v.m ? 'on' : ''}" title="${v.m ? tr('음소거 해제') : tr('음소거')}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button><input type="range" min="0" max="200" step="5" value="${Math.round(v.v * 100)}" aria-label="${tr`${esc(m.name)} 볼륨`}"><b>${Math.round(v.v * 100)}%</b></div>`;
+      html += `<button data-a="mention">${icon('chat', 'sm')}${tr('말 걸기')}</button><button data-a="goto">${icon('walk', 'sm')}${tr('옆으로 가기')}</button>`;
       if (this.isHost) {
-        html += `<button data-a="mod" class="blue">${icon('shield', 'sm')}${this.mods[id] ? '모더레이터 해제' : '모더레이터 임명'}</button><button data-a="delegate">${icon('crown', 'sm')}방장 위임</button>`;
+        html += `<button data-a="mod" class="blue">${icon('shield', 'sm')}${this.mods[id] ? tr('모더레이터 해제') : tr('모더레이터 임명')}</button><button data-a="delegate">${icon('crown', 'sm')}${tr('방장 위임')}</button>`;
       }
-      if (this.canKickTarget(id)) html += `<button data-a="kick" class="red">${icon('logout', 'sm')}강퇴</button><button data-a="ban" class="red">${icon('ban', 'sm')}강퇴 + 차단</button>`;
-      html += `<button data-a="hide">${icon('eye-off', 'sm')}${this.hidden.has(id) ? '숨기기 해제' : '내 화면에서 숨기기'}</button><button data-a="report" class="red">${icon('flag', 'sm')}신고</button>`;
+      if (this.canKickTarget(id)) html += `<button data-a="kick" class="red">${icon('logout', 'sm')}${tr('강퇴')}</button><button data-a="ban" class="red">${icon('ban', 'sm')}${tr('강퇴 + 차단')}</button>`;
+      html += `<button data-a="hide">${icon('eye-off', 'sm')}${this.hidden.has(id) ? tr('숨기기 해제') : tr('내 화면에서 숨기기')}</button><button data-a="report" class="red">${icon('flag', 'sm')}${tr('신고')}</button>`;
     }
     menu.innerHTML = html;
     menu.hidden = false;
@@ -1063,7 +1066,7 @@ export class Room {
   }
   sitDown(seat) {
     const me = this.me;
-    if (this.seatTaken(seat)) { toast('이미 누가 앉아 있어요'); return; }
+    if (this.seatTaken(seat)) { toast(tr('이미 누가 앉아 있어요')); return; }
     me.seat = seat;
     me.x = seat.x; me.z = seat.z; me.y = seat.y; me.vy = 0; me.onGround = true;
     me.ry = seat.rot;
@@ -1156,10 +1159,10 @@ export class Room {
     if (!force && this.frame % 8) return;
     const me = this.me, el = $('#sitHint');
     let text = null;
-    if (me.seat || me.e === 4) text = '일어나기';
+    if (me.seat || me.e === 4) text = tr('일어나기');
     else if (me.onGround && !this.buildOn) {
       const s = this.world.nearestSeat(me.x, me.z, 1.3);
-      if (s && Math.abs(s.y - me.y) < 1.2) text = s.mode === 'lie' ? '눕기' : '앉기';
+      if (s && Math.abs(s.y - me.y) < 1.2) text = s.mode === 'lie' ? tr('눕기') : tr('앉기');
     }
     el.hidden = !text;
     if (text && $('#sitHintText').textContent !== text) $('#sitHintText').textContent = text;
@@ -1170,13 +1173,13 @@ export class Room {
     const st = cleanStatus(text);
     this.status = st;
     saveStatus(st);
-    try { await update(this.r(`members/${this.code}/${this.uid}`), { st: st || null }); } catch (e) { toast('상태를 바꾸지 못했어요: ' + e.message, 'err'); }
+    try { await update(this.r(`members/${this.code}/${this.uid}`), { st: st || null }); } catch (e) { toast(tr('상태를 바꾸지 못했어요: ') + e.message, 'err'); }
     this.renderStatus();
   }
   renderStatus() {
     const box = $('#statusChips');
     const opts = ['', ...STATUS_PRESETS];
-    box.innerHTML = opts.map((s) => `<button type="button" class="chip ${s === this.status ? 'on' : ''}" data-s="${esc(s)}">${s ? esc(s) : '없음'}</button>`).join('');
+    box.innerHTML = opts.map((s) => `<button type="button" class="chip ${s === this.status ? 'on' : ''}" data-s="${esc(s)}">${s ? esc(statusText(s)) : tr('없음')}</button>`).join('');
     const custom = this.status && !STATUS_PRESETS.includes(this.status);
     if (document.activeElement !== $('#statusInput')) $('#statusInput').value = custom ? this.status : '';
   }
@@ -1188,9 +1191,9 @@ export class Room {
     const b = $('#fpBtn');
     b.classList.toggle('on', this.fp);
     b.setAttribute('aria-pressed', String(this.fp));
-    b.title = this.fp ? '3인칭으로 돌아가기 (V)' : '1인칭 시점 (V)';
+    b.title = this.fp ? tr('3인칭으로 돌아가기 (V)') : tr('1인칭 시점 (V)');
     this.refreshFace(this.uid); // 1인칭에선 내 얼굴 화면을 숨겨요
-    if (this.fp) { this.world.ghost.visible = false; toast('1인칭 시점 · V 키로 돌아와요'); }
+    if (this.fp) { this.world.ghost.visible = false; toast(tr('1인칭 시점 · V 키로 돌아와요')); }
   }
 
   bindUI() {
@@ -1212,7 +1215,7 @@ export class Room {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'Enter' || e.code === 'KeyT') {
         e.preventDefault();
-        if (this.chatBlocked) { toast('채팅이 잠겨 있어요', 'err'); return; }
+        if (this.chatBlocked) { toast(tr('채팅이 잠겨 있어요'), 'err'); return; }
         $('#chatInput').focus();
         return;
       }
@@ -1226,7 +1229,7 @@ export class Room {
       if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) { e.preventDefault(); this.keys.add(e.code); this.clickTarget = null; this.world.marker.visible = false; }
     }, sig);
     addEventListener('keyup', (e) => this.keys.delete(e.code), sig);
-    addEventListener('blur', () => { this.keys.clear(); this.dpad.clear(); }, sig);
+    addEventListener('blur', () => { this.keys.clear(); this.stick.reset(); }, sig);
     addEventListener('resize', () => this.world.resize(), sig);
     addEventListener('pagehide', () => { this.leave(null, true); }, sig);
     addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); }, sig); // 뒤로 가기로 되살아난 화면은 새로 입장
@@ -1239,8 +1242,8 @@ export class Room {
       i.value = '';
       i.blur();
     }, sig);
-    $('#chatInput').onblur = () => { $('#chatInput').placeholder = this.chatBlocked ? '채팅이 잠겨 있어요' : CHAT_PLACEHOLDER; };
-    $('#chatInput').onfocus = () => { $('#chatInput').placeholder = '메시지 · /heart /wave 같은 명령'; };
+    $('#chatInput').onblur = () => { $('#chatInput').placeholder = this.chatBlocked ? tr('채팅이 잠겨 있어요') : CHAT_PLACEHOLDER; };
+    $('#chatInput').onfocus = () => { $('#chatInput').placeholder = tr('메시지 · /heart /wave 같은 명령'); };
 
     $('#leaveBtn').onclick = () => this.leave(null);
     $('#jumpBtn').onclick = () => this.jump();
@@ -1313,23 +1316,15 @@ export class Room {
       if (!f) return;
       try {
         const { map, skipped } = parseBlocks(await readJsonFile(f));
-        if (skipped) toast(`잘못된 블록 ${skipped}개는 건너뛰었어요`);
+        if (skipped) toast(tr`잘못된 블록 ${skipped}개는 건너뛰었어요`);
         await this.applyBlockMap(map, f.name.slice(0, 40));
       } catch (err) { toast(err.message, 'err'); }
     };
 
     this.bindSettings();
 
-    // D-패드
-    $$('#dpad button').forEach((b) => {
-      const dir = b.dataset.dir;
-      const on = (e) => { e.preventDefault(); this.dpad.add(dir); b.classList.add('on'); this.clickTarget = null; };
-      const offf = () => { this.dpad.delete(dir); b.classList.remove('on'); };
-      b.addEventListener('pointerdown', on, sig);
-      b.addEventListener('pointerup', offf, sig);
-      b.addEventListener('pointerleave', offf, sig);
-      b.addEventListener('pointercancel', offf, sig);
-    });
+    // 조이스틱 (모바일)
+    this.stick = new Joystick($('#stick'), { signal: this.ac.signal, onStart: () => { this.clickTarget = null; this.world.marker.visible = false; } });
 
     // 바깥 클릭 시 메뉴 닫기
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#avatarMenu') && e.target.tagName !== 'CANVAS') this.hideMenu(); }, sig);
@@ -1363,14 +1358,14 @@ export class Room {
 
     const saveTitle = () => {
       const v = $('#sTitle').value.trim();
-      if (!v) { toast('방 제목을 입력해 주세요', 'err'); return; }
-      if (v !== this.meta.title) this.setRoom({ title: v.slice(0, 30) }).then((ok) => { if (ok) toast('방 제목을 바꿨어요'); });
+      if (!v) { toast(tr('방 제목을 입력해 주세요'), 'err'); return; }
+      if (v !== this.meta.title) this.setRoom({ title: v.slice(0, 30) }).then((ok) => { if (ok) toast(tr('방 제목을 바꿨어요')); });
     };
     $('#sTitleSave').onclick = saveTitle;
     $('#sTitle').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveTitle(); } };
     const saveDesc = () => {
       const v = $('#sDesc').value.trim().slice(0, 60);
-      if (v !== (this.meta.desc || '')) this.setRoom({ desc: v }).then((ok) => { if (ok) toast('방 소개를 바꿨어요'); });
+      if (v !== (this.meta.desc || '')) this.setRoom({ desc: v }).then((ok) => { if (ok) toast(tr('방 소개를 바꿨어요')); });
     };
     $('#sDescSave').onclick = saveDesc;
     $('#sDesc').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveDesc(); } };
@@ -1385,14 +1380,14 @@ export class Room {
     $('#sMax').onchange = (e) => {
       const n = Object.keys(this.members).length;
       const v = Math.max(+e.target.value, n);
-      if (v !== +e.target.value) toast(`현재 ${n}명이 있어서 ${n}명보다 줄일 수 없어요`);
+      if (v !== +e.target.value) toast(tr`현재 ${n}명이 있어서 ${n}명보다 줄일 수 없어요`);
       this.setRoom({ maxUsers: v });
     };
-    $('#sCopyCode').onclick = async () => toast((await copyText(this.code)) ? '방 번호를 복사했어요' : '복사하지 못했어요', '');
+    $('#sCopyCode').onclick = async () => toast((await copyText(this.code)) ? tr('방 번호를 복사했어요') : tr('복사하지 못했어요'), '');
     $('#sCopyLink').onclick = async () => {
       const url = new URL(location.href);
       url.search = '?room=' + this.code;
-      toast((await copyText(url.toString())) ? '초대 링크를 복사했어요' : '복사하지 못했어요');
+      toast((await copyText(url.toString())) ? tr('초대 링크를 복사했어요') : tr('복사하지 못했어요'));
     };
     $('#sCloseRoom').onclick = () => this.closeRoom();
   }
@@ -1418,20 +1413,20 @@ export class Room {
     bindRange(zoom, (v) => { this.cam.setSettings({ zoom: v }); $('#camZoomVal').textContent = fmt(v); });
     inv.onchange = () => this.cam.setSettings({ invertY: inv.checked });
     $('#camReset').onclick = () => this.cam.reset(this.me.ry);
-    $('#camDefault').onclick = () => { this.cam.resetSettings(); sync(); toast('카메라 설정을 기본값으로 되돌렸어요'); };
+    $('#camDefault').onclick = () => { this.cam.resetSettings(); sync(); toast(tr('카메라 설정을 기본값으로 되돌렸어요')); };
     sync();
     setOpen(false);
   }
 
   toggleBuild() {
-    if (!this.buildOn && this.buildBlocked) { toast('블록 편집이 잠겨 있어요', 'err'); return; }
+    if (!this.buildOn && this.buildBlocked) { toast(tr('블록 편집이 잠겨 있어요'), 'err'); return; }
     this.buildOn = !this.buildOn;
     $('#buildBtn').classList.toggle('on', this.buildOn);
     $('#buildBar').hidden = !this.buildOn;
     this.world.ghost.visible = false;
     if (this.buildOn) {
       if (this.fp) this.toggleFirstPerson(false); // 블록은 3인칭에서 편해요
-      toast('블록 모드 · 바닥이나 블록을 눌러 보세요 (Ctrl+Z 되돌리기)');
+      toast(tr('블록 모드 · 바닥이나 블록을 눌러 보세요 (Ctrl+Z 되돌리기)'));
     }
   }
 
@@ -1445,7 +1440,7 @@ export class Room {
       b.classList.remove('err');
     } catch (e) {
       b.classList.add('err');
-      toast('마이크를 사용할 수 없어요: ' + micErrorText(e) + ' · 채팅은 계속 쓸 수 있어요', 'err');
+      toast(tr('마이크를 사용할 수 없어요: ') + micErrorText(e) + tr(' · 채팅은 계속 쓸 수 있어요'), 'err');
     }
     b.classList.remove('busy');
     this.renderMicBtn();
@@ -1462,7 +1457,7 @@ export class Room {
       this.voice.setCam(null);
       this.camera.release('send');
     } else {
-      if (!hasMedia()) { toast('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)', 'err'); return; }
+      if (!hasMedia()) { toast(tr('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)'), 'err'); return; }
       b.classList.add('busy');
       try {
         await this.camera.acquire('send', this.av.camId);
@@ -1470,7 +1465,7 @@ export class Room {
       } catch (e) {
         b.classList.remove('busy');
         b.classList.add('err');
-        toast('카메라를 사용할 수 없어요: ' + micErrorText(e), 'err');
+        toast(tr('카메라를 사용할 수 없어요: ') + micErrorText(e), 'err');
         return;
       }
       b.classList.remove('busy');
@@ -1489,7 +1484,7 @@ export class Room {
     const t = this.camera.track;
     if (this.videoOn) {
       if (t) this.voice.setCam(t);
-      else { this.videoOn = false; this.voice.setCam(null); toast('카메라 연결이 끊겼어요'); this.posDirty = true; }
+      else { this.videoOn = false; this.voice.setCam(null); toast(tr('카메라 연결이 끊겼어요')); this.posDirty = true; }
     }
     if (!t && this.trackingOn) this.setTracking(false);
     this.refreshFace(this.uid);
@@ -1502,7 +1497,7 @@ export class Room {
     b.classList.toggle('live', on);
     if (!on) b.classList.remove('speaking');
     setIcon(b, on ? 'mic' : 'mic-off');
-    b.title = on ? '마이크 끄기' : '마이크 켜기';
+    b.title = on ? tr('마이크 끄기') : tr('마이크 켜기');
     b.setAttribute('aria-pressed', String(on));
   }
   renderSpkBtn() {
@@ -1510,21 +1505,21 @@ export class Room {
     const b = $('#spkBtn');
     b.classList.toggle('mute', m);
     setIcon(b, m ? 'vol-off' : 'vol');
-    b.title = m ? '음소거 해제' : '스피커 음소거';
+    b.title = m ? tr('음소거 해제') : tr('스피커 음소거');
     b.setAttribute('aria-pressed', String(m));
   }
   renderVideoBtn() {
     const b = $('#videoBtn');
     b.classList.toggle('cam-on', this.videoOn);
     setIcon(b, this.videoOn ? 'video' : 'video-off');
-    b.title = this.videoOn ? '카메라 끄기' : hasMedia() ? '카메라 켜기 (얼굴이 아바타 앞에 보여요)' : '이 브라우저는 카메라를 지원하지 않아요';
+    b.title = this.videoOn ? tr('카메라 끄기') : hasMedia() ? tr('카메라 켜기 (얼굴이 아바타 앞에 보여요)') : tr('이 브라우저는 카메라를 지원하지 않아요');
     b.setAttribute('aria-pressed', String(this.videoOn));
   }
   renderTrackBtn() {
     const b = $('#trackBtn');
     b.classList.toggle('on', this.trackingOn);
     b.setAttribute('aria-pressed', String(this.trackingOn));
-    b.title = this.trackingOn ? '모션 트래킹 끄기' : '모션 트래킹 (카메라로 내 아바타 움직이기)';
+    b.title = this.trackingOn ? tr('모션 트래킹 끄기') : tr('모션 트래킹 (카메라로 내 아바타 움직이기)');
   }
 
   // 얼굴 화면: 내 것은 거울 모드 · 1인칭에서 숨김, 다른 사람은 '얼굴 보기' 설정 · 숨긴 사람 반영
@@ -1560,8 +1555,8 @@ export class Room {
       this.prefs?.renderTrack();
       return;
     }
-    if (!hasMedia()) { toast('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)', 'err'); return; }
-    if (!this.trackOpts.face && !this.trackOpts.body && !this.trackOpts.hands) { toast('설정 > 모션 트래킹에서 얼굴 · 상체 · 손 중 하나를 켜 주세요', 'err'); return; }
+    if (!hasMedia()) { toast(tr('이 브라우저는 카메라를 지원하지 않아요 (HTTPS 필요)'), 'err'); return; }
+    if (!this.trackOpts.face && !this.trackOpts.body && !this.trackOpts.hands) { toast(tr('설정 > 모션 트래킹에서 얼굴 · 상체 · 손 중 하나를 켜 주세요'), 'err'); return; }
     this.trackingOn = true;
     this.renderTrackBtn();
     try {
@@ -1569,12 +1564,12 @@ export class Room {
     } catch (e) {
       this.trackingOn = false;
       this.renderTrackBtn();
-      toast('카메라를 사용할 수 없어요: ' + micErrorText(e), 'err');
+      toast(tr('카메라를 사용할 수 없어요: ') + micErrorText(e), 'err');
       return;
     }
     if (this.destroyed || !this.trackingOn) { this.camera.release('track'); return; }
     if (!this.tracker) this.tracker = new Tracker({ onFrame: (f) => this.onTrackFrame(f), onState: (s, e) => this.onTrackState(s, e) });
-    toast('모션 트래킹 준비 중… (처음에는 모델을 내려받느라 몇 초 걸려요)');
+    toast(tr('모션 트래킹 준비 중… (처음에는 모델을 내려받느라 몇 초 걸려요)'));
     this.tracker.start(this.camera.video, this.trackOpts).catch(() => {});
   }
   applyTrackOpts(patch) {
@@ -1590,13 +1585,13 @@ export class Room {
     this.voice?.sendPose(encodePose(f));
   }
   onTrackState(s, e) {
-    const text = { loading: '모델을 불러오는 중…', running: '작동 중 · 영상은 기기 밖으로 나가지 않아요', off: '꺼짐', error: '오류로 꺼졌어요' }[s] || s;
+    const text = { loading: tr('모델을 불러오는 중…'), running: tr('작동 중 · 영상은 기기 밖으로 나가지 않아요'), off: tr('꺼짐'), error: tr('오류로 꺼졌어요') }[s] || s;
     const el = $('#tState');
     if (el) el.textContent = text;
-    if (s === 'running') toast('모션 트래킹 시작');
+    if (s === 'running') toast(tr('모션 트래킹 시작'));
     if (s === 'error') {
       console.warn('[tracking]', e);
-      toast('모션 트래킹을 시작하지 못했어요 (기기 성능 · 네트워크 · 브라우저 지원을 확인해 주세요)', 'err');
+      toast(tr('모션 트래킹을 시작하지 못했어요 (기기 성능 · 네트워크 · 브라우저 지원을 확인해 주세요)'), 'err');
       this.trackingOn = false;
       this.camera.release('track');
       this.renderTrackBtn();
@@ -1613,17 +1608,17 @@ export class Room {
   applyAV(patch) {
     const prev = this.av;
     this.av = { ...prev, ...patch };
-    if ('micId' in patch && patch.micId !== prev.micId) this.voice?.setMicDevice(patch.micId).catch((e) => toast('마이크를 바꾸지 못했어요: ' + micErrorText(e), 'err'));
+    if ('micId' in patch && patch.micId !== prev.micId) this.voice?.setMicDevice(patch.micId).catch((e) => toast(tr('마이크를 바꾸지 못했어요: ') + micErrorText(e), 'err'));
     if ('gate' in patch || 'gateOn' in patch) this.voice?.setGate(this.av.gate, this.av.gateOn);
     if ('camId' in patch && patch.camId !== prev.camId && this.camera.users.size) {
       this.switchingCam = true;
       this.camera.switchDevice(patch.camId)
-        .catch((e) => toast('카메라를 바꾸지 못했어요: ' + micErrorText(e), 'err'))
+        .catch((e) => toast(tr('카메라를 바꾸지 못했어요: ') + micErrorText(e), 'err'))
         .finally(() => { this.switchingCam = false; this.onLocalCamera(); });
     }
     if ('spkId' in patch && patch.spkId !== prev.spkId) {
       this.mixer.ensure();
-      this.mixer.setSink(patch.spkId).then((ok) => { if (!ok) toast('이 브라우저에서는 스피커를 고를 수 없어요', 'err'); });
+      this.mixer.setSink(patch.spkId).then((ok) => { if (!ok) toast(tr('이 브라우저에서는 스피커를 고를 수 없어요'), 'err'); });
     }
     if ('spatial' in patch) this.mixer.setSpatial(this.av.spatial);
     if ('mirror' in patch) this.refreshFace(this.uid);
@@ -1667,7 +1662,7 @@ export class Room {
     const btn = $('#settingsBtn');
     btn.hidden = !this.canMod;
     btn.classList.toggle('mod', this.isMod);
-    btn.title = this.isHost ? '방 설정 (방장)' : '방 설정 (모더레이터)';
+    btn.title = this.isHost ? tr('방 설정 (방장)') : tr('방 설정 (모더레이터)');
     if (!this.canMod) showModal('settingsModal', false);
   }
 
@@ -1689,20 +1684,20 @@ export class Room {
       const li = document.createElement('li');
       li.className = 'person' + (hid ? ' hidden-user' : '') + (open.has(id) ? ' open' : '');
       li.dataset.uid = id;
-      const st = m.st ? `<span class="stat" title="${esc(m.st)}">${esc(m.st)}</span>` : '';
+      const st = m.st ? `<span class="stat" title="${esc(statusText(m.st))}">${esc(statusText(m.st))}</span>` : '';
       const share = this.screen?.sharerUid === id ? ` <span class="muted tiny">${icon('screen', 'sm')}</span>` : '';
       li.innerHTML = `${photoChip(id, m.name, m.color)}
-        <span class="nm">${this.roleIcon(id)}${esc(m.name)}${me ? '<small>나</small>' : ''}${st}${share}</span>
-        <span class="st ${mic ? 'on' : ''}" title="${mic ? '마이크 켜짐' : '마이크 꺼짐'}">${icon(mic ? 'mic' : 'mic-off', 'sm')}${cam ? icon('video', 'sm') : ''}</span>`;
+        <span class="nm">${this.roleIcon(id)}${esc(m.name)}${me ? `<small>${tr('나')}</small>` : ''}${st}${share}</span>
+        <span class="st ${mic ? 'on' : ''}" title="${mic ? tr('마이크 켜짐') : tr('마이크 꺼짐')}">${icon(mic ? 'mic' : 'mic-off', 'sm')}${cam ? icon('video', 'sm') : ''}</span>`;
       if (!me) {
         const v = this.volOf(id);
         const canKick = this.canKickTarget(id);
         const acts = document.createElement('span');
         acts.className = 'acts';
-        let h = `<button data-a="v" title="볼륨 · 음소거" class="${v.m ? 'on' : ''}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button>`;
-        if (this.isHost) h += `<button data-a="m" class="blue" title="${this.mods[id] ? '모더레이터 해제' : '모더레이터 임명'}">${icon('shield', 'sm')}</button><button data-a="d" title="방장 위임">${icon('crown', 'sm')}</button>`;
-        if (canKick) h += `<button data-a="k" class="red" title="강퇴">${icon('logout', 'sm')}</button><button data-a="b" class="red" title="강퇴 + 차단">${icon('ban', 'sm')}</button>`;
-        h += `<button data-a="h" class="${hid ? 'on' : ''}" title="${hid ? '숨기기 해제' : '내 화면에서 숨기기'}">${icon('eye-off', 'sm')}</button><button data-a="r" class="red" title="신고">${icon('flag', 'sm')}</button>`;
+        let h = `<button data-a="v" title="${tr('볼륨 · 음소거')}" class="${v.m ? 'on' : ''}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button>`;
+        if (this.isHost) h += `<button data-a="m" class="blue" title="${this.mods[id] ? tr('모더레이터 해제') : tr('모더레이터 임명')}">${icon('shield', 'sm')}</button><button data-a="d" title="${tr('방장 위임')}">${icon('crown', 'sm')}</button>`;
+        if (canKick) h += `<button data-a="k" class="red" title="${tr('강퇴')}">${icon('logout', 'sm')}</button><button data-a="b" class="red" title="${tr('강퇴 + 차단')}">${icon('ban', 'sm')}</button>`;
+        h += `<button data-a="h" class="${hid ? 'on' : ''}" title="${hid ? tr('숨기기 해제') : tr('내 화면에서 숨기기')}">${icon('eye-off', 'sm')}</button><button data-a="r" class="red" title="${tr('신고')}">${icon('flag', 'sm')}</button>`;
         acts.innerHTML = h;
         acts.onclick = (e) => {
           const a2 = e.target.closest('button')?.dataset.a;
@@ -1718,7 +1713,7 @@ export class Room {
         // 개인 볼륨 0~200% · 음소거 (이 기기에 저장)
         const vol = document.createElement('div');
         vol.className = 'vol';
-        vol.innerHTML = `<button type="button" class="ibtn flat" data-a="mute" title="${v.m ? '음소거 해제' : '음소거'}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button><input type="range" min="0" max="200" step="5" value="${Math.round(v.v * 100)}" aria-label="${esc(m.name)} 볼륨"><b>${Math.round(v.v * 100)}%</b>`;
+        vol.innerHTML = `<button type="button" class="ibtn flat" data-a="mute" title="${v.m ? tr('음소거 해제') : tr('음소거')}">${icon(v.m ? 'vol-off' : 'vol', 'sm')}</button><input type="range" min="0" max="200" step="5" value="${Math.round(v.v * 100)}" aria-label="${tr`${esc(m.name)} 볼륨`}"><b>${Math.round(v.v * 100)}%</b>`;
         const range = vol.querySelector('input');
         paintRange(range);
         range.oninput = () => { paintRange(range); vol.querySelector('b').textContent = range.value + '%'; this.setVolume(id, range.value / 100, this.volOf(id).m); };
@@ -1751,7 +1746,7 @@ export class Room {
     const m = this.meta;
     const badge = $('#roleBadge');
     badge.className = 'role-badge ' + (this.isHost ? 'host' : this.isMod ? 'mod' : '');
-    badge.innerHTML = this.isHost ? `${icon('crown', 'sm crown')}방장` : this.isMod ? `${icon('crown', 'sm crown mod')}모더레이터` : '';
+    badge.innerHTML = this.isHost ? `${icon('crown', 'sm crown')}${tr('방장')}` : this.isMod ? `${icon('crown', 'sm crown mod')}${tr('모더레이터')}` : '';
 
     // 권한이 없는 항목은 흐리게 + 비활성화
     for (const el of $$('#settingsModal [data-perm]')) {
@@ -1777,13 +1772,13 @@ export class Room {
 
     const ul = $('#banList');
     const entries = Object.entries(this.bans);
-    ul.innerHTML = entries.length ? '' : '<li class="muted empty-li">차단한 사람이 없어요</li>';
+    ul.innerHTML = entries.length ? '' : `<li class="muted empty-li">${tr('차단한 사람이 없어요')}</li>`;
     for (const [id, b] of entries) {
       const li = document.createElement('li');
       li.innerHTML = `<span>${icon('ban', 'sm')} ${esc(b.name || id.slice(0, 6))} <span class="muted tiny">${fmtTime(b.ts)}</span></span>`;
       const btn = document.createElement('button');
       btn.className = 'btn small';
-      btn.textContent = '해제';
+      btn.textContent = tr('해제');
       btn.disabled = !this.canMod;
       btn.onclick = () => this.unban(id);
       li.append(btn);
@@ -1800,14 +1795,14 @@ export class Room {
     for (const [id, m] of list) {
       const li = document.createElement('li');
       const role = this.roleOf(id);
-      li.innerHTML = `${photoChip(id, m.name, m.color)}<span class="nm">${this.roleIcon(id)}${esc(m.name)}${id === this.uid ? ' <small class="muted">(나)</small>' : ''}</span>`;
+      li.innerHTML = `${photoChip(id, m.name, m.color)}<span class="nm">${this.roleIcon(id)}${esc(m.name)}${id === this.uid ? ` <small class="muted">${tr('(나)')}</small>` : ''}</span>`;
       if (id !== this.uid) {
         const acts = document.createElement('span');
         acts.className = 'acts';
         let h = '';
-        if (this.isHost) h += `<button data-a="m" class="blue">${this.mods[id] ? '모더레이터 해제' : '모더레이터 임명'}</button><button data-a="d">방장 위임</button>`;
-        if (this.canKickTarget(id)) h += `<button data-a="k" class="red">강퇴</button><button data-a="b" class="red">차단</button>`;
-        if (!h && role) h = `<span class="muted tiny">${role === 'host' ? '방장' : '모더레이터'}</span>`;
+        if (this.isHost) h += `<button data-a="m" class="blue">${this.mods[id] ? tr('모더레이터 해제') : tr('모더레이터 임명')}</button><button data-a="d">${tr('방장 위임')}</button>`;
+        if (this.canKickTarget(id)) h += `<button data-a="k" class="red">${tr('강퇴')}</button><button data-a="b" class="red">${tr('차단')}</button>`;
+        if (!h && role) h = `<span class="muted tiny">${role === 'host' ? tr('방장') : tr('모더레이터')}</span>`;
         acts.innerHTML = h;
         acts.onclick = (e) => {
           const a2 = e.target.closest('button')?.dataset.a;
@@ -1836,6 +1831,7 @@ export class Room {
   // ---------------------------------------------------------------- 루프
   loop(now) {
     if (this.destroyed) return;
+    this.perfTick(now - this.last);
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.frame++;
@@ -1852,16 +1848,39 @@ export class Room {
     this.raf = requestAnimationFrame((t) => this.loop(t));
   }
 
+  // 카메라 · 트래킹을 켠 뒤로 화면이 느려졌으면 해상도를 한 단계씩 낮추고, 둘 다 끄면 되돌려요.
+  // 켜기 전 속도와 비교하므로 절전 모드처럼 원래 30fps 인 기기에서는 괜히 낮추지 않아요
+  perfTick(ms) {
+    const p = this.perf;
+    if (ms > 250) return; // 탭을 떠났다 온 시간은 빼요
+    const heavy = this.videoOn || this.trackingOn;
+    if (heavy !== p.heavy) {
+      p.heavy = heavy; p.ms = 0; p.n = 0;
+      if (!heavy && p.scale !== 1) { p.scale = 1; this.world.setPerfScale(1); }
+    }
+    p.ms += ms; p.n++;
+    if (p.ms < 1500) return;
+    const avg = p.ms / p.n;
+    p.ms = 0; p.n = 0;
+    if (!heavy) { p.base = avg; return; }
+    if (avg > Math.max(21, p.base * 1.25) && p.scale > 0.6) { p.scale = Math.max(0.6, p.scale - 0.15); this.world.setPerfScale(p.scale); }
+  }
+
   updateMe(dt) {
-    const k = this.keys, d = this.dpad;
-    const f = (k.has('KeyW') || k.has('ArrowUp') || d.has('up') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') || d.has('down') ? 1 : 0);
-    const r = (k.has('KeyD') || k.has('ArrowRight') || d.has('right') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') || d.has('left') ? 1 : 0);
+    const k = this.keys;
+    let f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+    let r = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    let speed = SPEED;
+    if (!f && !r && (this.stick.x || this.stick.y)) { // 조이스틱은 민 만큼 빨라져요
+      f = this.stick.y; r = this.stick.x;
+      speed = SPEED * (0.25 + 0.75 * Math.min(1, Math.hypot(f, r)));
+    }
     const me = this.me;
     let dir = null, follow = false;
     if (f || r) {
       const { forward, right } = this.cam.basis();
       dir = forward.multiplyScalar(f).add(right.multiplyScalar(r)).normalize();
-      follow = f > 0 && r === 0;
+      follow = f > 0 && Math.abs(r) < f * 0.35; // 거의 앞으로 갈 때만 카메라가 뒤를 따라 돌아요
       this.world.marker.visible = false;
     } else if (this.clickTarget) {
       const dx = this.clickTarget.x - me.x, dz = this.clickTarget.z - me.z;
@@ -1875,7 +1894,7 @@ export class Room {
     let moved = 0;
     if (dir && !me.seat) {
       const ox = me.x, oz = me.z;
-      let step = SPEED * dt;
+      let step = speed * dt;
       if (this.clickTarget) step = Math.min(step, Math.hypot(this.clickTarget.x - me.x, this.clickTarget.z - me.z));
       this.world.moveWithCollision(me, dir.x * step, dir.z * step, R, me.y);
       moved = Math.hypot(me.x - ox, me.z - oz);
@@ -2095,7 +2114,7 @@ export class Room {
     this.leaving = true;
     this.destroy();
     this.selfCleanup(cleanup);
-    this.onExit?.(reason);
+    this.onExit?.(reason, !!this.kicked);
   }
   async selfCleanup(purge = true) {
     const { code, uid, db, seat } = this;

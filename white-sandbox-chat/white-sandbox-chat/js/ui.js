@@ -1,4 +1,5 @@
 // 작은 UI 도우미
+import { tr, LOCALE } from './i18n.js';
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -26,7 +27,7 @@ export function showScreen(id) {
 
 export function fmtTime(ts) {
   const d = new Date(ts || Date.now());
-  return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
 }
 
 // 칩/색상 선택 그룹 렌더
@@ -106,9 +107,9 @@ export function photoChip(uid, name, color, size = '') {
 
 // 이미지 파일 → 정사각형 중앙 크롭 → 작은 data URL (DB 에 저장하기 좋은 크기)
 export async function imageToAvatarData(file, size = 112) {
-  if (!/^image\//.test(file.type)) throw new Error('이미지 파일만 올릴 수 있어요');
-  if (file.size > 12 * 1024 * 1024) throw new Error('이미지가 너무 커요 (최대 12MB)');
-  const bmp = await createImageBitmap(file).catch(() => { throw new Error('이미지를 읽을 수 없어요'); });
+  if (!/^image\//.test(file.type)) throw new Error(tr('이미지 파일만 올릴 수 있어요'));
+  if (file.size > 12 * 1024 * 1024) throw new Error(tr('이미지가 너무 커요 (최대 12MB)'));
+  const bmp = await createImageBitmap(file).catch(() => { throw new Error(tr('이미지를 읽을 수 없어요')); });
   const side = Math.min(bmp.width, bmp.height);
   const c = document.createElement('canvas');
   c.width = c.height = size;
@@ -121,7 +122,7 @@ export async function imageToAvatarData(file, size = 112) {
     if (url.startsWith('data:image/webp') && url.length <= 28000) return url;
   }
   const jpg = c.toDataURL('image/jpeg', 0.7);
-  if (jpg.length > 28000) throw new Error('이미지를 충분히 줄이지 못했어요. 다른 사진을 골라 주세요');
+  if (jpg.length > 28000) throw new Error(tr('이미지를 충분히 줄이지 못했어요. 다른 사진을 골라 주세요'));
   return jpg;
 }
 

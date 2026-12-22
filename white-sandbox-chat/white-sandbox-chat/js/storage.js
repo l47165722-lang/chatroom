@@ -6,6 +6,7 @@
 import { SHARED_STORAGE, firebaseConfig } from './firebase-config.js';
 import { app, auth, useEmulator, appCheckToken } from './firebase.js';
 import { getFileUrl, getFileMeta, MAX_BYTES } from './library.js';
+import { tr } from './i18n.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/13.5.1/firebase-storage.js';
 const LINK_KEY = 'whiteSandbox.sharedLinks.v1'; // 내 로컬 파일 id ↔ 공유 id
@@ -109,16 +110,16 @@ const newId = () => 's-' + Array.from(crypto.getRandomValues(new Uint8Array(8)),
 /** 로컬 파일을 공유 저장소에 올리고 공유 id 를 돌려줘요. 실패하면 Error (호출한 쪽에서 로컬 폴백 안내) */
 export async function uploadShared(localId) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('로그인이 필요해요');
-  if (!sharingAvailable()) throw new Error('공유 저장소가 설정되지 않았어요');
+  if (!uid) throw new Error(tr('로그인이 필요해요'));
+  if (!sharingAvailable()) throw new Error(tr('공유 저장소가 설정되지 않았어요'));
   const prev = links()[localId];
   if (prev?.id) return { id: prev.id, fmt: prev.fmt };
   const meta = await getFileMeta(localId);
   const url = await getFileUrl(localId);
-  if (!meta || !url) throw new Error('파일을 찾을 수 없어요');
+  if (!meta || !url) throw new Error(tr('파일을 찾을 수 없어요'));
   const blob = await (await fetch(url)).blob();
-  if (blob.size > maxBytes()) throw new Error(`공유는 ${Math.round(maxBytes() / 1048576)}MB 이하 파일만 가능해요`);
-  if (!(await isGlbBlob(blob))) throw new Error('올바른 .glb/.vrm 파일이 아니에요');
+  if (blob.size > maxBytes()) throw new Error(tr`공유는 ${Math.round(maxBytes() / 1048576)}MB 이하 파일만 가능해요`);
+  if (!(await isGlbBlob(blob))) throw new Error(tr('올바른 .glb/.vrm 파일이 아니에요'));
   const fmt = meta.fmt === 'vrm' ? 'vrm' : 'glb';
   const id = newId();
   try {
@@ -132,13 +133,13 @@ export async function uploadShared(localId) {
         body: JSON.stringify({ key: path(uid, id, fmt), size: blob.size, contentType: 'model/gltf-binary' }),
       });
       const j = r.ok ? await r.json() : null;
-      if (!j?.url || !/^https:\/\//.test(j.url)) throw new Error('업로드 주소를 받지 못했어요');
+      if (!j?.url || !/^https:\/\//.test(j.url)) throw new Error(tr('업로드 주소를 받지 못했어요'));
       const put = await fetch(j.url, { method: 'PUT', body: blob, headers: { 'Content-Type': 'model/gltf-binary' } });
       if (!put.ok) throw new Error('HTTP ' + put.status);
     }
   } catch (e) {
     broken = true;
-    throw new Error('공유 저장소에 올리지 못했어요 (' + (e?.code || e?.message || e) + ')');
+    throw new Error(tr('공유 저장소에 올리지 못했어요 (') + (e?.code || e?.message || e) + ')');
   }
   const m = links();
   m[localId] = { id, fmt };

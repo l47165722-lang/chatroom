@@ -2,24 +2,25 @@
 // - 이모트는 posing.js 의 '포즈 프레임'을 시간에 따라 만들어요 → 미니미 · VRM · 일반 .glb 모두 같은 방식으로 움직여요.
 // - 카메라가 없어도 쓸 수 있고, pos/{code}/{uid} 의 e(이모트 번호) · eq(순번)로 다른 사람 화면에 동기화돼요.
 import * as THREE from 'three';
+import { tr } from './i18n.js';
 
 export const EMOTES = [
-  { id: 1, name: 'wave', label: '손 흔들기', icon: '👋', dur: 2.4 },
-  { id: 2, name: 'clap', label: '박수', icon: '👏', dur: 2.2 },
-  { id: 3, name: 'nod', label: '끄덕끄덕', icon: '🙂', dur: 1.6 },
-  { id: 4, name: 'sit', label: '앉기', icon: '🪑', dur: 0 }, // 0 = 움직이기 전까지 유지
-  { id: 5, name: 'dance', label: '춤추기', icon: '💃', dur: 0 },
-  { id: 6, name: 'cheer', label: '환호', icon: '🙌', dur: 2.2 },
+  { id: 1, name: 'wave', label: tr('손 흔들기'), icon: '👋', dur: 2.4 },
+  { id: 2, name: 'clap', label: tr('박수'), icon: '👏', dur: 2.2 },
+  { id: 3, name: 'nod', label: tr('끄덕끄덕'), icon: '🙂', dur: 1.6 },
+  { id: 4, name: 'sit', label: tr('앉기'), icon: '🪑', dur: 0 }, // 0 = 움직이기 전까지 유지
+  { id: 5, name: 'dance', label: tr('춤추기'), icon: '💃', dur: 0 },
+  { id: 6, name: 'cheer', label: tr('환호'), icon: '🙌', dur: 2.2 },
 ];
 export const emoteById = (id) => EMOTES.find((e) => e.id === id) || null;
 
 export const REACTIONS = [
-  { id: 1, emoji: '❤️', label: '하트', cmd: ['heart', '하트'] },
-  { id: 2, emoji: '👏', label: '박수', cmd: ['clap', '박수'] },
-  { id: 3, emoji: '🎉', label: '폭죽', cmd: ['party', '폭죽', 'tada'] },
-  { id: 4, emoji: '😂', label: '웃음', cmd: ['lol', '웃음', 'ㅋㅋ'] },
-  { id: 5, emoji: '👍', label: '좋아요', cmd: ['like', '좋아요'] },
-  { id: 6, emoji: '😮', label: '놀람', cmd: ['wow', '놀람'] },
+  { id: 1, emoji: '❤️', label: tr('하트'), cmd: ['heart', '하트'] },
+  { id: 2, emoji: '👏', label: tr('박수'), cmd: ['clap', '박수'] },
+  { id: 3, emoji: '🎉', label: tr('폭죽'), cmd: ['party', '폭죽', 'tada'] },
+  { id: 4, emoji: '😂', label: tr('웃음'), cmd: ['lol', '웃음', 'ㅋㅋ'] },
+  { id: 5, emoji: '👍', label: tr('좋아요'), cmd: ['like', '좋아요'] },
+  { id: 6, emoji: '😮', label: tr('놀람'), cmd: ['wow', '놀람'] },
 ];
 export const reactionById = (id) => REACTIONS.find((r) => r.id === id) || null;
 
@@ -35,7 +36,9 @@ export function parseCommand(text) {
   return null;
 }
 
+// 저장 · 전송은 한국어 원문 그대로 하고, 보여 줄 때만 보는 사람의 언어로 바꿔요
 export const STATUS_PRESETS = ['자리비움', '듣는 중', '작업 중', '잠시 음소거'];
+export const statusText = (s) => (STATUS_PRESETS.includes(s) ? tr(s) : s);
 export const STATUS_MAX = 16;
 export const cleanStatus = (s) => String(s || '').replace(/[\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, STATUS_MAX);
 

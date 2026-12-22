@@ -82,6 +82,10 @@ export function loadHidden() {
 }
 export const saveHidden = (set) => write('hidden.v1', [...set].slice(-300));
 
+// ---------------------------------------------------------------- 채팅창 숨기기 (모바일)
+export const loadChatHidden = () => read('chatHidden.v1') === true;
+export const saveChatHidden = (on) => write('chatHidden.v1', !!on);
+
 // ---------------------------------------------------------------- 상태 배지
 export const loadStatus = () => { const s = read('status.v1'); return typeof s === 'string' ? s.slice(0, 16) : ''; };
 export const saveStatus = (s) => write('status.v1', String(s || '').slice(0, 16));

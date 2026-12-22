@@ -1,6 +1,7 @@
 // 내 3D 파일 보관함: 사용자가 올린 .glb(아바타 · 맵) / .vrm(아바타)을 이 브라우저의 IndexedDB 에 저장합니다.
 // - 이름은 언제든 바꿀 수 있고, 한 번 올린 파일은 지울 때까지 남아요.
 // - 파일 자체는 서버로 올라가지 않아요(이 기기에서만 보임).
+import { tr } from './i18n.js';
 const DB_NAME = 'whiteSandbox.files';
 const STORE = 'files';
 const MAP_KEY = 'whiteSandbox.activeMap.v1';
@@ -51,12 +52,12 @@ export async function listFiles(kind) {
 
 export async function addFile(kind, file) {
   const fmt = /\.vrm$/i.test(file.name) ? 'vrm' : /\.glb$/i.test(file.name) ? 'glb' : null;
-  if (!fmt) throw new Error(kind === 'avatar' ? '.glb 또는 .vrm 파일만 올릴 수 있어요' : '.glb 파일만 올릴 수 있어요');
-  if (fmt === 'vrm' && kind !== 'avatar') throw new Error('.vrm 은 아바타 탭에서만 올릴 수 있어요');
-  if (file.size > MAX_BYTES) throw new Error(`파일이 너무 커요 (최대 ${MAX_BYTES / 1024 / 1024}MB)`);
-  if (!(await isGlb(file))) throw new Error(`올바른 .${fmt} 파일이 아니에요`);
+  if (!fmt) throw new Error(kind === 'avatar' ? tr('.glb 또는 .vrm 파일만 올릴 수 있어요') : tr('.glb 파일만 올릴 수 있어요'));
+  if (fmt === 'vrm' && kind !== 'avatar') throw new Error(tr('.vrm 은 아바타 탭에서만 올릴 수 있어요'));
+  if (file.size > MAX_BYTES) throw new Error(tr`파일이 너무 커요 (최대 ${MAX_BYTES / 1024 / 1024}MB)`);
+  if (!(await isGlb(file))) throw new Error(tr`올바른 .${fmt} 파일이 아니에요`);
   const rec = {
-    id: newId(), kind, name: cleanName(file.name) || (kind === 'map' ? '내 맵' : '내 아바타'),
+    id: newId(), kind, name: cleanName(file.name) || (kind === 'map' ? tr('내 맵') : tr('내 아바타')),
     fmt, size: file.size, createdAt: Date.now(), blob: new Blob([await file.arrayBuffer()], { type: 'model/gltf-binary' }),
   };
   await tx('readwrite', (s) => wrap(s.add(rec)));
@@ -67,7 +68,7 @@ export async function addFile(kind, file) {
 
 export async function renameFile(id, name) {
   const n = cleanName(name);
-  if (!n) throw new Error('이름을 입력해 주세요');
+  if (!n) throw new Error(tr('이름을 입력해 주세요'));
   await tx('readwrite', async (s) => {
     const rec = await wrap(s.get(id));
     if (!rec) return;
