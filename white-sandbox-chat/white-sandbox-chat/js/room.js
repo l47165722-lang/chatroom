@@ -15,6 +15,7 @@ import { CameraSource, resolveIceServers, hasTurn, micErrorText, hasMedia } from
 import { ScreenShare } from './screen.js';
 import { Tracker } from './tracking.js';
 import { Joystick } from './joystick.js';
+import { setGlassLite } from './glass.js';
 import { ChatBox, ChatThrottle, throttleMessage } from './chatbox.js';
 import { EMOTES, REACTIONS, emoteById, reactionById, parseCommand, STATUS_PRESETS, statusText, cleanStatus, ReactionFX } from './emotes.js';
 import { encodePose, decodePose } from './posing.js';
@@ -82,7 +83,7 @@ export class Room {
     this.ac = new AbortController();
     this.keys = new Set();
     this.stick = null; // 모바일 조이스틱 (bindUI)
-    this.perf = { ms: 0, n: 0, base: 0, scale: 1 };
+    this.perf = { ms: 0, n: 0, base: 0, scale: 1, slow: 0, lite: false };
     this.clickTarget = null;
     this.buildOn = false;
     this.buildMode = 'place';
@@ -244,6 +245,7 @@ export class Room {
     this.chat = new ChatBox();
     this.chat.clear();
     this.bindUI();
+    this.refreshGlass();
     this.subscribe();
     this.applyMap();
     this.joinTs = Date.now();
@@ -1628,6 +1630,7 @@ export class Room {
     this.gfx = g;
     this.world.applyGfx(resolveGfx(g));
     this.fx.setLimit(g.effects ? 60 : 18);
+    this.refreshGlass();
   }
   presetSnapshot() {
     const p = this.profile;
@@ -1848,22 +1851,34 @@ export class Room {
     this.raf = requestAnimationFrame((t) => this.loop(t));
   }
 
-  // 카메라 · 트래킹을 켠 뒤로 화면이 느려졌으면 해상도를 한 단계씩 낮추고, 둘 다 끄면 되돌려요.
+  // 유리 효과: 그래픽 설정에서 이펙트를 껐거나 기기가 버거워하면 가벼운 모양으로
+  refreshGlass(lite = this.perf.lite) { this.perf.lite = lite; setGlassLite(lite || !this.gfx.effects); }
+
+  // 가만히 있어도 계속 느린 기기는 유리 효과를 가볍게 해요.
+  // 카메라 · 트래킹을 켠 뒤로 화면이 느려졌으면 유리 효과를 먼저 줄이고, 그래도 느리면 해상도를 한 단계씩 낮추고, 둘 다 끄면 되돌려요.
   // 켜기 전 속도와 비교하므로 절전 모드처럼 원래 30fps 인 기기에서는 괜히 낮추지 않아요
   perfTick(ms) {
     const p = this.perf;
     if (ms > 250) return; // 탭을 떠났다 온 시간은 빼요
     const heavy = this.videoOn || this.trackingOn;
     if (heavy !== p.heavy) {
-      p.heavy = heavy; p.ms = 0; p.n = 0;
+      p.heavy = heavy; p.ms = 0; p.n = 0; p.slow = 0;
+      if (heavy) p.liteBefore = p.lite; else if (p.lite && p.liteBefore === false) this.refreshGlass(false);
       if (!heavy && p.scale !== 1) { p.scale = 1; this.world.setPerfScale(1); }
     }
     p.ms += ms; p.n++;
     if (p.ms < 1500) return;
     const avg = p.ms / p.n;
     p.ms = 0; p.n = 0;
-    if (!heavy) { p.base = avg; return; }
-    if (avg > Math.max(21, p.base * 1.25) && p.scale > 0.6) { p.scale = Math.max(0.6, p.scale - 0.15); this.world.setPerfScale(p.scale); }
+    if (!heavy) {
+      p.base = avg;
+      p.slow = avg > 24 ? p.slow + 1 : 0;
+      if (p.slow >= 3 && !p.lite) this.refreshGlass(true);
+      return;
+    }
+    if (avg <= Math.max(21, p.base * 1.25)) return;
+    if (!p.lite && this.gfx.effects) this.refreshGlass(true);
+    else if (p.scale > 0.6) { p.scale = Math.max(0.6, p.scale - 0.15); this.world.setPerfScale(p.scale); }
   }
 
   updateMe(dt) {
@@ -2145,6 +2160,7 @@ export class Room {
     this.camera.releaseAll();
     this.mixer?.close();
     this.cam?.dispose();
+    setGlassLite(false);
     clearTimeout(this.mapLoadT); clearTimeout(this.hintT); clearTimeout(this.hostGoneT);
     $('#mapLoading').hidden = true;
     $('#roomScreen').classList.remove('first-person');
@@ -2174,5 +2190,8 @@ function shadeText(hex) {
   const hsl = {};
   c.getHSL(hsl);
   c.setHSL(hsl.h, Math.min(1, hsl.s * 0.9 + 0.1), Math.min(hsl.l, 0.42));
+  // 색이 비치는 유리 위에서도 읽히게 밝기를 낮춰요 (THREE.Color 는 선형 값이라 곱하면 밝기가 그대로 비례해요)
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  if (lum > 0.11) c.multiplyScalar(0.11 / lum);
   return '#' + c.getHexString();
 }

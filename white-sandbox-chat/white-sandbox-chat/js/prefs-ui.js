@@ -1,5 +1,5 @@
 // 설정 창 (오디오 · 비디오 / 모션 트래킹 / 그래픽 / 프리셋) — 값은 localStorage 에 저장되고 바로 적용돼요
-import { $, $$, esc, toast, showModal, icon } from './ui.js';
+import { $, $$, esc, toast, showModal, icon, paintRange } from './ui.js';
 import { listDevices, MicPipeline, micErrorText } from './media.js';
 import { saveAV, saveTracking, saveGfx, GFX_PRESETS } from './settings.js';
 import { listPresets, savePreset, removePreset, MAX_PRESETS } from './presets.js';
@@ -38,6 +38,7 @@ export function initPrefs(room, signal) {
   const gateLabel = () => {
     const av = room.av;
     $('#pGate').value = av.gate;
+    paintRange($('#pGate'));
     $('#pGateVal').textContent = av.gateOn ? `${Math.round(av.gate * 1000)}` : tr('끔');
     $('#pGateMark').style.left = `${Math.min(100, (av.gate / 0.15) * 100)}%`;
   };
