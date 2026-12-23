@@ -10,7 +10,7 @@
         "nickname": { ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 12" },
         "color": { ".validate": "newData.isString() && newData.val().matches(/^#[0-9a-fA-F]{6}$/)" },
         "ears": { ".validate": "newData.isString() && newData.val().matches(/^(none|cat|bunny|bear|mouse|fox)$/)" },
-        "acc": { ".validate": "newData.isString() && newData.val().matches(/^(none|ribbon|beanie|sprout|flower|cap)$/)" },
+        "acc": { ".validate": "newData.isString() && newData.val().matches(/^(none|hairpin|glasses|chick|ribbon|beanie|sprout|flower|cap)$/)" },
         "model": { ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9-]{1,24}$/)" },
         "photo": {
           ".read": "auth != null",
@@ -39,7 +39,7 @@
         },
         "theme": {
           ".write": "auth != null && (data.parent().child('hostUid').val() === auth.uid || root.child('mods/' + $code + '/' + auth.uid).exists())",
-          ".validate": "newData.isString() && newData.val().matches(/^(white|forest|city|ocean|plaza|garden|terrace)$/)"
+          ".validate": "newData.isString() && newData.val().matches(/^(white|forest|city|ocean|camp|sakura|rooftop|snow|space|desert|studio|autumn|plaza|garden|terrace)$/)"
         },
         "createdAt": { ".validate": "newData.isNumber() && newData.val() <= now && (!data.exists() ? newData.val() >= now - 15000 : data.val() === newData.val())" },
         "maxUsers": {
@@ -96,7 +96,7 @@
           "name": { ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 12 && newData.val() === root.child('users/' + $uid + '/nickname').val()" },
           "color": { ".validate": "newData.isString() && newData.val().matches(/^#[0-9a-fA-F]{6}$/)" },
           "ears": { ".validate": "newData.isString() && newData.val().matches(/^(none|cat|bunny|bear|mouse|fox)$/)" },
-          "acc": { ".validate": "newData.isString() && newData.val().matches(/^(none|ribbon|beanie|sprout|flower|cap)$/)" },
+          "acc": { ".validate": "newData.isString() && newData.val().matches(/^(none|hairpin|glasses|chick|ribbon|beanie|sprout|flower|cap)$/)" },
           "model": { ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9-]{1,24}$/)" },
           "pv": { ".validate": "newData.isNumber() && newData.val() > 0" },
           "mf": { ".validate": "newData.isString() && newData.val().matches(/^(glb|vrm)$/)" },

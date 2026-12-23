@@ -124,9 +124,9 @@ export function loadGfx() {
   };
 }
 export const saveGfx = (s) => write('gfx.v1', s);
-// world.applyGfx 에 넘길 값 (그림자 해상도 포함)
+// world.applyGfx 에 넘길 값 (고해상도 그림자 맵 포함)
 export function resolveGfx(g) {
-  return { ...g, shadowSize: !g.shadows ? 512 : g.preset === 'high' ? 2048 : 1024 };
+  return { ...g, shadowSize: !g.shadows ? 512 : g.preset === 'high' ? 4096 : 2048 };
 }
 
 // ---------------------------------------------------------------- 블록 슬롯 (방장 전용 로컬 저장, 최대 3개)

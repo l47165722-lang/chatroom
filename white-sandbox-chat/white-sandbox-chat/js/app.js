@@ -57,9 +57,11 @@ function startHero() {
   const w = createWorld(el, 'white');
   const avs = [];
   const prof = [
-    { color: '#ffb3c7', ears: 'cat', acc: 'ribbon' }, { color: '#a8e6ff', ears: 'bunny', acc: 'none' },
-    { color: '#fff09e', ears: 'bear', acc: 'sprout' }, { color: '#c7c2ff', ears: 'fox', acc: 'flower' },
-    { color: '#bdf2c0', ears: 'mouse', acc: 'beanie' },
+    { color: '#3a3f4d', ears: 'none', acc: 'hairpin' },
+    { color: '#e2d4c5', ears: 'none', acc: 'chick' },
+    { color: '#2f3559', ears: 'none', acc: 'glasses' },
+    { color: '#9b7e6b', ears: 'cat', acc: 'hairpin' },
+    { color: '#f3f2f6', ears: 'bunny', acc: 'ribbon' },
   ];
   prof.forEach((p, i) => {
     const a = createAvatar(p);

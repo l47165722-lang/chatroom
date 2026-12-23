@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { MAP_KITS, MAP_BASE, loadModel, forgetModels, disposeObject, fitModel } from './assets.js';
+import { EXTRA_THEMES, EXTRA_ENV, createExtraTileColors, createExtraBuilders } from './world-maps.js';
+import { makeHighResTileTextures, createPropTextureSet, makeFarGroundTexture } from './world-textures.js';
 import { tr } from './i18n.js';
 
 export const MAP_N = 28; // 28 x 28 타일
@@ -20,6 +22,7 @@ export const THEMES = [
   { id: 'forest', label: tr('숲'), colors: ['#9ad67f', '#2f8f4e'] },
   { id: 'city', label: tr('도시'), colors: ['#cfd6e0', '#5b6472'] },
   { id: 'ocean', label: tr('바다'), colors: ['#f3e2b3', '#3bbbe0'] },
+  ...EXTRA_THEMES,
 ];
 // 예전 방(plaza/garden/terrace)도 새 테마로 자연스럽게 매핑
 const LEGACY = { plaza: 'white', terrace: 'white', garden: 'forest' };
@@ -42,33 +45,146 @@ const ENV = {
   forest: { skyTop: '#86c9ee', skyBot: '#e3f3d9', fog: '#d8ecd2', near: 20, far: 60, hemiSky: '#e3f4ff', hemiGround: '#7fa56a', hemiI: 1.45, sun: '#fff1cc', sunI: 2.1, sunPos: [-11, 20, 13], exposure: 1.0, base: '#5f9250', ground: '#8fc27a', roughness: 0.95 },
   city: { skyTop: '#76b0e4', skyBot: '#eaf1f8', fog: '#dde7f1', near: 26, far: 80, hemiSky: '#eaf3ff', hemiGround: '#9aa3b0', hemiI: 1.6, sun: '#fff6e6', sunI: 2.0, sunPos: [14, 24, 8], exposure: 1.0, base: '#4f5560', ground: '#a6aebb', roughness: 0.9 },
   ocean: { skyTop: '#46bdf2', skyBot: '#e4f7ff', fog: '#cdeefa', near: 24, far: 78, hemiSky: '#e0f6ff', hemiGround: '#f3dfae', hemiI: 1.7, sun: '#fff3d6', sunI: 2.2, sunPos: [10, 22, -12], exposure: 1.02, base: '#dcc78f', ground: null, roughness: 0.95 },
+  ...EXTRA_ENV,
 };
 
-function makeSky(top, bot) {
+// 고해상도(1024x512) 하늘 텍스처: 부드러운 다단 그라데이션 + 태양 광채 + 구름/성운 디테일
+function makeSky(top, bot, mid = null, id = 'white') {
   const c = document.createElement('canvas');
-  c.width = 2; c.height = 256;
+  c.width = 1024; c.height = 512;
   const g = c.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, top); grad.addColorStop(0.55, bot); grad.addColorStop(1, bot);
-  g.fillStyle = grad; g.fillRect(0, 0, 2, 256);
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  if (mid) {
+    grad.addColorStop(0, top);
+    grad.addColorStop(0.24, mid);
+    grad.addColorStop(0.5, bot);
+    grad.addColorStop(1, bot);
+  } else {
+    grad.addColorStop(0, top);
+    grad.addColorStop(0.52, bot);
+    grad.addColorStop(1, bot);
+  }
+  g.fillStyle = grad; g.fillRect(0, 0, 1024, 512);
+
+  const r = rng(id.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7));
+  if (id === 'space') {
+    // 은은한 성운 글로우 + 고해상도 미세 별빛
+    for (const [cx, cy, rad, col] of [[240, 110, 210, 'rgba(92,168,255,0.14)'], [760, 145, 240, 'rgba(148,108,255,0.12)'], [520, 80, 180, 'rgba(84,216,245,0.09)']]) {
+      const ng = g.createRadialGradient(cx, cy, 8, cx, cy, rad);
+      ng.addColorStop(0, col); ng.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = ng; g.fillRect(0, 0, 1024, 512);
+    }
+    for (let i = 0; i < 220; i++) {
+      const sx = r() * 1024, sy = r() * 300, sr = 0.6 + r() * 1.4;
+      g.fillStyle = `rgba(255,255,255,${0.25 + r() * 0.65})`;
+      g.beginPath(); g.arc(sx, sy, sr, 0, Math.PI * 2); g.fill();
+    }
+  } else if (id !== 'white' && id !== 'studio') {
+    // 부드러운 태양/노을 대기 광채
+    const warm = id === 'camp' || id === 'rooftop' || id === 'autumn';
+    const sx = warm ? 300 : 720, sy = warm ? 185 : 105;
+    const sunG = g.createRadialGradient(sx, sy, 6, sx, sy, 220);
+    sunG.addColorStop(0, warm ? 'rgba(255,214,162,0.34)' : 'rgba(255,252,240,0.28)');
+    sunG.addColorStop(0.5, warm ? 'rgba(255,165,120,0.12)' : 'rgba(255,255,255,0.09)');
+    sunG.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = sunG; g.fillRect(0, 0, 1024, 512);
+
+    // 몽글몽글한 고해상도 대기 구름
+    const cloudCol = id === 'rooftop' ? 'rgba(180,196,232,0.09)'
+      : id === 'camp' ? 'rgba(255,196,158,0.16)'
+        : id === 'sakura' ? 'rgba(255,248,252,0.38)'
+          : 'rgba(255,255,255,0.28)';
+    for (let i = 0; i < 16; i++) {
+      const cx = r() * 1024, cy = 48 + r() * 145, rx = 55 + r() * 95, ry = 14 + r() * 20;
+      const cg = g.createRadialGradient(cx, cy, 4, cx, cy, rx);
+      cg.addColorStop(0, cloudCol);
+      cg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.save();
+      g.translate(cx, cy); g.scale(1, ry / rx); g.translate(-cx, -cy);
+      g.fillStyle = cg;
+      g.fillRect(cx - rx, cy - rx, rx * 2, rx * 2);
+      g.restore();
+    }
+  }
+
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.minFilter = THREE.LinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  return t;
+}
+
+// 소품 색·테마 기준 자동 PBR 질감 추론 (명시적 o.tex 가 있으면 그것을 최우선 적용)
+const _tmpCol = new THREE.Color();
+const _tmpHsl = {};
+function inferPropTex(hex, themeId) {
+  if (themeId === 'white') return 'marble';
+  if (themeId === 'space') return 'metal';
+  _tmpCol.set(hex);
+  _tmpCol.getHSL(_tmpHsl);
+  const { h, s, l } = _tmpHsl;
+  if (themeId === 'snow' && l > 0.82 && s < 0.25) return 'snow';
+  if (s < 0.14) return themeId === 'rooftop' || themeId === 'studio' ? 'metal' : 'stone';
+  if (h >= 0.04 && h <= 0.14 && l > 0.14 && l < 0.72) return 'wood';
+  if (h >= 0.18 && h <= 0.48) return 'foliage';
+  if (themeId === 'sakura' && (h > 0.86 || h < 0.04) && l > 0.65) return 'foliage';
+  if (themeId === 'autumn' && (h < 0.14 || h > 0.94) && s > 0.45) return 'foliage';
+  if (themeId === 'studio' || themeId === 'rooftop' || themeId === 'camp' || themeId === 'desert' || themeId === 'ocean') return 'fabric';
+  return 'stone';
+}
+
+// 고해상도(512x512) 수면 잔물결 범프 텍스처
+function makeWaterBump(K) {
+  const S = 512;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#808080'; g.fillRect(0, 0, S, S);
+  const r = rng(4242);
+  for (let i = 0; i < 160; i++) {
+    const x = r() * S, y = r() * S, rx = 18 + r() * 44, ry = 8 + r() * 20;
+    const gr = g.createRadialGradient(x, y, 2, x, y, rx);
+    gr.addColorStop(0, r() > 0.5 ? 'rgba(215,215,215,0.32)' : 'rgba(48,48,48,0.28)');
+    gr.addColorStop(1, 'rgba(128,128,128,0)');
+    g.save();
+    g.translate(x, y); g.scale(1, ry / rx); g.translate(-x, -y);
+    g.fillStyle = gr; g.fillRect(x - rx, y - rx, rx * 2, rx * 2);
+    g.restore();
+  }
+  const t = K.tex(c);
+  t.colorSpace = THREE.NoColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(14, 14);
   return t;
 }
 
 // ---------------------------------------------------------------- 소품 제작 도우미 (테마마다 새로 만들고 한꺼번에 해제)
-function makeKit() {
-  const geos = new Map(), mats = new Map();
+function makeKit(maxAniso = 8, themeId = 'white') {
+  const geos = new Map(), mats = new Map(), texSets = new Map();
   const ownGeo = [], ownMat = [], ownTex = [];
   const K = {
     geo(key, make) {
       if (!geos.has(key)) { const g = make(); geos.set(key, g); ownGeo.push(g); }
       return geos.get(key);
     },
+    texSet(kind) {
+      if (!texSets.has(kind)) texSets.set(kind, createPropTextureSet(K, kind, maxAniso));
+      return texSets.get(kind);
+    },
     mat(hex, o = {}) {
-      const key = hex + '|' + JSON.stringify(o);
+      const { tex, ...rest } = o;
+      const autoTex = tex !== undefined
+        ? tex
+        : (!rest.map && !rest.emissive && !rest.transparent ? inferPropTex(hex, themeId) : 'none');
+      const key = hex + '|' + autoTex + '|' + JSON.stringify(rest);
       if (!mats.has(key)) {
-        const m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.8, flatShading: true, ...o });
+        const extra = {};
+        if (autoTex && autoTex !== 'none') {
+          const ts = K.texSet(autoTex);
+          extra.map = ts.map;
+          extra.bumpMap = ts.bump;
+          extra.bumpScale = ts.bumpScale;
+        }
+        const m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.78, flatShading: true, ...extra, ...rest });
         mats.set(key, m); ownMat.push(m);
       }
       return mats.get(key);
@@ -78,7 +194,7 @@ function makeKit() {
     tex(canvas) {
       const t = new THREE.CanvasTexture(canvas);
       t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
+      t.anisotropy = Math.min(8, maxAniso);
       ownTex.push(t);
       return t;
     },
@@ -89,17 +205,19 @@ function makeKit() {
       m.receiveShadow = true;
       return m;
     },
-    // y 는 바닥 기준
+    // y 는 바닥 기준 (고해상도 세그먼트 기본값)
     box(p, w, h, d, x, y, z, color, o) {
       const m = K.mesh(K.geo('box', () => new THREE.BoxGeometry(1, 1, 1)), K.mat(color, o), x, y + h / 2, z);
       m.scale.set(w, h, d); p.add(m); return m;
     },
-    cyl(p, rt, rb, h, x, y, z, color, seg = 8, o) {
-      const m = K.mesh(K.geo(`cyl${rt}_${rb}_${seg}`, () => new THREE.CylinderGeometry(rt, rb, 1, seg)), K.mat(color, o), x, y + h / 2, z);
+    cyl(p, rt, rb, h, x, y, z, color, seg = 14, o) {
+      const s = seg < 12 && seg > 4 ? seg + 4 : seg;
+      const m = K.mesh(K.geo(`cyl${rt}_${rb}_${s}`, () => new THREE.CylinderGeometry(rt, rb, 1, s)), K.mat(color, o), x, y + h / 2, z);
       m.scale.set(1, h, 1); p.add(m); return m;
     },
-    cone(p, r, h, x, y, z, color, seg = 7, o) {
-      const m = K.mesh(K.geo(`cone${seg}`, () => new THREE.ConeGeometry(1, 1, seg)), K.mat(color, o), x, y + h / 2, z);
+    cone(p, r, h, x, y, z, color, seg = 12, o) {
+      const s = seg < 10 && seg > 4 ? seg + 4 : seg;
+      const m = K.mesh(K.geo(`cone${s}`, () => new THREE.ConeGeometry(1, 1, s)), K.mat(color, o), x, y + h / 2, z);
       m.scale.set(r, h, r); p.add(m); return m;
     },
     ico(p, r, x, y, z, color, sx = 1, sy = 1, sz = 1, o) {
@@ -107,46 +225,97 @@ function makeKit() {
       m.scale.set(r * sx, r * sy, r * sz); p.add(m); return m;
     },
     sph(p, r, x, y, z, color, sx = 1, sy = 1, sz = 1, o) {
-      const m = K.mesh(K.geo('sph', () => new THREE.SphereGeometry(1, 12, 9)), K.mat(color, o), x, y, z);
+      const m = K.mesh(K.geo('sph_hq', () => new THREE.SphereGeometry(1, 24, 16)), K.mat(color, o), x, y, z);
       m.scale.set(r * sx, r * sy, r * sz); p.add(m); return m;
     },
     disposeAll() {
       ownGeo.forEach((g) => g.dispose());
-      ownMat.forEach((m) => { m.map?.dispose?.(); m.dispose(); });
+      ownMat.forEach((m) => m.dispose());
       ownTex.forEach((t) => t.dispose());
-      geos.clear(); mats.clear();
+      geos.clear(); mats.clear(); texSets.clear();
     },
   };
   return K;
 }
 
-// 창문 텍스처(도시 건물): 칸 수에 맞춘 캔버스를 그려 늘어짐 없이 표현
+// 고해상도 창문 텍스처(도시/루프탑 건물): 2배 해상도 + 창틀·블라인드·야간 자체 발광(emissiveMap)
 function windowMaterial(K, cols, rows, wall, seed) {
-  const cw = 26, ch = 30;
+  const cw = 48, ch = 56;
   const c = document.createElement('canvas');
-  c.width = Math.min(512, cols * cw); c.height = Math.min(1024, rows * ch);
+  const ec = document.createElement('canvas');
+  c.width = ec.width = Math.min(1024, cols * cw);
+  c.height = ec.height = Math.min(2048, rows * ch);
   const g = c.getContext('2d');
+  const eg = ec.getContext('2d');
   const r = rng(seed);
   g.fillStyle = wall; g.fillRect(0, 0, c.width, c.height);
+  eg.fillStyle = '#000000'; eg.fillRect(0, 0, ec.width, ec.height);
+
   const w = c.width / cols, h = c.height / rows;
+  // 미세 층간 외벽 몰딩 라인
+  for (let j = 1; j < rows; j++) {
+    g.fillStyle = 'rgba(0,0,0,0.08)';
+    g.fillRect(0, j * h - 1, c.width, 2);
+  }
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const shop = j === rows - 1;
-      const x = i * w + w * (shop ? 0.1 : 0.2), y = j * h + h * (shop ? 0.25 : 0.2);
-      const ww = w * (shop ? 0.8 : 0.6), hh = h * (shop ? 0.7 : 0.58);
-      g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(x - 1, y - 1, ww + 2, hh + 2);
-      const lit = !shop && r() < 0.22;
+      const x = i * w + w * (shop ? 0.1 : 0.18), y = j * h + h * (shop ? 0.22 : 0.18);
+      const ww = w * (shop ? 0.8 : 0.64), hh = h * (shop ? 0.72 : 0.6);
+      // 창틀 프레임 & 아래 창턱
+      g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x - 2, y - 2, ww + 4, hh + 4);
+      g.fillStyle = 'rgba(255,255,255,0.16)'; g.fillRect(x - 2, y + hh + 1, ww + 4, 3);
+      const lit = !shop && r() < 0.25;
       const grad = g.createLinearGradient(0, y, 0, y + hh);
-      grad.addColorStop(0, lit ? '#fff0b8' : '#a9cdea'); grad.addColorStop(1, lit ? '#ffd976' : '#6f9fc8');
+      grad.addColorStop(0, lit ? '#fff3c4' : '#b2d5f0');
+      grad.addColorStop(1, lit ? '#ffd36b' : '#6594bd');
       g.fillStyle = grad; g.fillRect(x, y, ww, hh);
+      // 대각선 유리 반사광 + 창문 살(멀리언)
+      g.fillStyle = 'rgba(255,255,255,0.15)';
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + ww * 0.55, y); g.lineTo(x, y + hh * 0.55); g.closePath(); g.fill();
+      g.fillStyle = 'rgba(20,30,45,0.24)';
+      g.fillRect(x + ww * 0.48, y, 2, hh);
+      g.fillRect(x, y + hh * 0.48, ww, 2);
+      if (lit) {
+        eg.fillStyle = '#ffe599';
+        eg.fillRect(x + 1, y + 1, ww - 2, hh - 2);
+      }
     }
   }
-  return K.track(new THREE.MeshStandardMaterial({ map: K.tex(c), roughness: 0.8 }));
+  return K.track(new THREE.MeshStandardMaterial({
+    map: K.tex(c),
+    emissive: 0xffd782,
+    emissiveMap: K.tex(ec),
+    emissiveIntensity: 0.45,
+    roughness: 0.72,
+  }));
 }
 
 // ================================================================ 월드
 // 그래픽 옵션(gfx): { shadows, dpr: '1' | '1.5' | 'auto', aa, effects, shadowSize } — settings.js 의 resolveGfx() 결과
-const dprFor = (gfx) => (gfx?.dpr === '1' ? 1 : gfx?.dpr === '1.5' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(window.devicePixelRatio || 1, 2));
+const dprFor = (gfx) => (gfx?.dpr === '1' ? 1 : gfx?.dpr === '1.5' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(window.devicePixelRatio || 1, 2.5));
+
+// 가벼운 절차적 스튜디오 IBL 환경맵 (수면·유리·금속·도자기 표면의 자연스러운 반사광 제공)
+function createEnvMap(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0xdbe8f8);
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xeef5ff, side: THREE.BackSide }),
+  );
+  const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(3.2, 12, 10), new THREE.MeshBasicMaterial({ color: 0xfff7e4 }));
+  sunDisc.position.set(9, 12, 7);
+  const fillDisc = new THREE.Mesh(new THREE.SphereGeometry(4, 12, 10), new THREE.MeshBasicMaterial({ color: 0xcbe2ff }));
+  fillDisc.position.set(-10, 6, -8);
+  const floorDisc = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xbac4d4 }));
+  floorDisc.position.y = -6;
+  envScene.add(sky, sunDisc, fillDisc, floorDisc);
+  const rt = pmrem.fromScene(envScene, 0.04);
+  for (const m of [sky, sunDisc, fillDisc, floorDisc]) { m.geometry.dispose(); m.material.dispose(); }
+  pmrem.dispose();
+  return rt;
+}
 
 export function createWorld(container, initialTheme = 'white', { onLoading, gfx = null } = {}) {
   // 안티앨리어싱은 WebGL 컨텍스트를 만들 때만 정할 수 있어요 (바꾸면 다음 입장부터 적용)
@@ -159,8 +328,14 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
   renderer.toneMappingExposure = 1.0;
   container.appendChild(renderer.domElement);
 
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy?.() || 4);
+  const clampShadow = (n) => Math.min(n, renderer.capabilities.maxTextureSize || 4096);
+
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0xffffff, 28, 70);
+  const envRT = createEnvMap(renderer);
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = 0.36;
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 260);
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0xf0f3f8, 1.9);
@@ -168,13 +343,14 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
   const sun = new THREE.DirectionalLight(0xfff8ef, 1.9);
   sun.position.set(12, 22, 9);
   sun.castShadow = renderer.shadowMap.enabled;
-  sun.shadow.mapSize.set(gfx?.shadowSize || 2048, gfx?.shadowSize || 2048);
+  const initShadow = clampShadow(gfx?.shadowSize || 4096);
+  sun.shadow.mapSize.set(initShadow, initShadow);
   const sc = sun.shadow.camera;
   sc.left = -HALF - 2; sc.right = HALF + 2; sc.top = HALF + 2; sc.bottom = -HALF - 2;
   sc.near = 1; sc.far = 70;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.02;
-  sun.shadow.radius = 4;
+  sun.shadow.bias = -0.00025;
+  sun.shadow.normalBias = 0.018;
+  sun.shadow.radius = 3;
   scene.add(sun);
 
   // ---------- 바닥: 모듈형 복셀 타일 (테마마다 색만 바뀜) ----------
@@ -216,6 +392,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
   let K = null;
   let slots = [];
   let skyTex = null;
+  let tileTex = null;
   let themeTick = null;
   let themeToken = 0;
   let kitUrls = [];
@@ -255,19 +432,28 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
       out.setHSL(0.12 + r() * 0.012, 0.6, 0.8 + r() * 0.035 + ((ix + iz) % 2 ? 0.012 : 0));
       return out;
     },
+    ...createExtraTileColors({ cellToWorld, HALF }),
   };
 
   function applyTheme(id) {
     const e = ENV[id];
     skyTex?.dispose();
-    skyTex = makeSky(e.skyTop, e.skyBot);
+    skyTex = makeSky(e.skyTop, e.skyBot, e.skyMid || null, id);
     scene.background = skyTex;
     scene.fog.color.set(e.fog); scene.fog.near = e.near; scene.fog.far = e.far;
     hemi.color.set(e.hemiSky); hemi.groundColor.set(e.hemiGround); hemi.intensity = e.hemiI;
     sun.color.set(e.sun); sun.intensity = e.sunI; sun.position.set(...e.sunPos);
     renderer.toneMappingExposure = e.exposure;
     base.material.color.set(e.base);
+    tileTex?.dispose();
+    tileTex = makeHighResTileTextures(id, maxAniso);
+    tileMat.map = tileTex.map;
+    tileMat.bumpMap = tileTex.bump;
+    tileMat.bumpScale = tileTex.bumpScale;
+    tileMat.roughnessMap = tileTex.rough;
     tileMat.roughness = e.roughness;
+    tileMat.metalness = id === 'space' ? 0.18 : 0;
+    tileMat.needsUpdate = true;
     grid.visible = id === 'white';
     const r0 = rng(11);
     let k = 0;
@@ -360,7 +546,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     onLoading?.(false);
     clearTheme();
     theme = id;
-    K = makeKit();
+    K = makeKit(maxAniso, id);
     applyTheme(id);
     BUILD[id]();
     loadKit(id, themeToken);
@@ -470,9 +656,13 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     decor.add(farGrid);
   }
 
-  // 큰 지면(안개 속으로 이어지는 바닥)
+  // 큰 지면(안개 속으로 이어지는 고해상도 반복 텍스처 지면)
   function farGround(color) {
-    const m = new THREE.Mesh(K.trackGeo(new THREE.CircleGeometry(320, 48).rotateX(-Math.PI / 2)), K.track(new THREE.MeshStandardMaterial({ color, roughness: 1 })));
+    const ftex = makeFarGroundTexture(K, theme, maxAniso);
+    const m = new THREE.Mesh(
+      K.trackGeo(new THREE.CircleGeometry(320, 64).rotateX(-Math.PI / 2)),
+      K.track(new THREE.MeshStandardMaterial({ color, map: ftex, roughness: 0.98 })),
+    );
     m.position.y = -0.95;
     m.receiveShadow = true;
     decor.add(m);
@@ -756,7 +946,11 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     // 바다: 물결치는 수면
     // 정점 간격 1.8 → 섬 가장자리(±14.4)에 정점이 정확히 맞아 섬 아래 수면만 깔끔히 가라앉힐 수 있어요
     const waterGeo = K.trackGeo(new THREE.PlaneGeometry(259.2, 259.2, 144, 144).rotateX(-Math.PI / 2));
-    const water = new THREE.Mesh(waterGeo, K.track(new THREE.MeshStandardMaterial({ color: 0x3bbbe0, roughness: 0.18, metalness: 0.05, transparent: true, opacity: 0.86, flatShading: true })));
+    const waterBump = makeWaterBump(K);
+    const water = new THREE.Mesh(waterGeo, K.track(new THREE.MeshStandardMaterial({
+      color: 0x38bae0, roughness: 0.14, metalness: 0.12, bumpMap: waterBump, bumpScale: 0.06,
+      transparent: true, opacity: 0.88, flatShading: false,
+    })));
     water.position.y = -0.2;
     water.receiveShadow = false;
     decor.add(water);
@@ -814,6 +1008,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
         arr[i * 3 + 1] = Math.sin(x * 0.27 + t * 1.3) * 0.06 + Math.cos(z * 0.23 + t * 1.1) * 0.05 + Math.sin((x + z) * 0.12 + t * 0.7) * 0.05;
       }
       waterGeo.attributes.position.needsUpdate = true;
+      waterBump.offset.set(t * 0.025, t * 0.018);
       const lap = Math.sin(t * 0.9);
       foam.scale.setScalar(1 + lap * 0.02);
       foamMat.opacity = 0.45 + (lap * 0.5 + 0.5) * 0.35;
@@ -821,7 +1016,14 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     };
   }
 
-  const BUILD = { white: buildWhite, forest: buildForest, city: buildCity, ocean: buildOcean };
+  const EXTRA_BUILD = createExtraBuilders({
+    getK: () => K,
+    addSlot, addSeat, farGround, placeFree, windowMaterial, rng,
+    decor, HALF, MAP_N,
+    isEffectsOn: () => (gfxNow ? !!gfxNow.effects : true),
+    setThemeTick: (fn) => { themeTick = fn; },
+  });
+  const BUILD = { white: buildWhite, forest: buildForest, city: buildCity, ocean: buildOcean, ...EXTRA_BUILD };
 
   // ---------- 사용자 블록 (InstancedMesh) ----------
   const blockGeo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
@@ -963,7 +1165,7 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
       sun.castShadow = shadows;
       scene.traverse((o) => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { m.needsUpdate = true; }); });
     }
-    const size = g.shadowSize || 2048;
+    const size = clampShadow(g.shadowSize || 4096);
     if (sun.shadow.mapSize.x !== size) {
       sun.shadow.mapSize.set(size, size);
       sun.shadow.map?.dispose(); sun.shadow.map = null;
@@ -1021,6 +1223,9 @@ export function createWorld(container, initialTheme = 'white', { onLoading, gfx 
     clearTheme();
     clearCustom();
     skyTex?.dispose();
+    tileTex?.dispose();
+    envRT?.dispose();
+    scene.environment = null;
     scene.background = null;
     for (const o of [base, tiles, grid, blockMesh, ghost, marker]) { scene.remove(o); disposeObject(o); }
     tiles.dispose?.(); blockMesh.dispose?.();
